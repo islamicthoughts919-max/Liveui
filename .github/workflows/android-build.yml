@@ -1,0 +1,188 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "android-build-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test & Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 37.0 & Build Tools
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" || {
+            echo "Fallback: querying available Android 37 SDK packages..."
+            PLATFORM_PKG=$(sdkmanager --list | awk '/platforms;android-37/{print $1; exit}')
+            BUILD_TOOLS_PKG=$(sdkmanager --list | awk '/build-tools;37\./{print $1; exit}')
+            if [ -n "$PLATFORM_PKG" ]; then sdkmanager "$PLATFORM_PKG"; fi
+            if [ -n "$BUILD_TOOLS_PKG" ]; then sdkmanager "$BUILD_TOOLS_PKG"; fi
+          }
+
+      - name: Prepare Gradle command
+        shell: bash
+        run: |
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+          else
+            echo "Gradle wrapper missing; falling back to system gradle"
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+          fi
+
+      - name: Prepare debug keystore
+        shell: bash
+        run: |
+          if [ -f "debug.keystore" ]; then
+            echo "Using existing debug.keystore"
+          elif [ -f "debug.keystore.base64" ]; then
+            echo "Restoring debug.keystore from debug.keystore.base64"
+            tr -d '\n\r ' < debug.keystore.base64 | base64 -d > debug.keystore
+          else
+            echo "Generating standard debug.keystore for debugConfig signing"
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Run unit & Robolectric tests
+        shell: bash
+        run: |
+          "$GRADLE_CMD" :app:testDebugUnitTest --stacktrace
+
+      - name: Upload unit test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          "$GRADLE_CMD" :app:assembleDebug --stacktrace
+
+      - name: Verify & stage Debug APK
+        shell: bash
+        run: |
+          ls -lh app/build/outputs/apk/debug/
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          mkdir -p dist-apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist-apk/LiveTV-debug.apk
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiveTV-debug-apk
+          path: dist-apk/LiveTV-debug.apk
+          retention-days: 30
+
+      - name: Check optional release signing secrets
+        id: release_secrets
+        shell: bash
+        env:
+          HAS_KEYSTORE: "${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}"
+          HAS_STORE_PASS: "${{ secrets.RELEASE_STORE_PASSWORD != '' }}"
+          HAS_KEY_PASS: "${{ secrets.RELEASE_KEY_PASSWORD != '' }}"
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not set; skipping signed release APK (Debug APK built successfully)."
+          fi
+
+      - name: Build Signed Release APK
+        if: steps.release_secrets.outputs.configured == 'true'
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: "${{ secrets.RELEASE_KEYSTORE_BASE64 }}"
+          KEYSTORE_PATH: "${{ runner.temp }}/upload-key.jks"
+          STORE_PASSWORD: "${{ secrets.RELEASE_STORE_PASSWORD }}"
+          KEY_PASSWORD: "${{ secrets.RELEASE_KEY_PASSWORD }}"
+        run: |
+          echo "$RELEASE_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_PATH"
+          "$GRADLE_CMD" :app:assembleRelease --stacktrace
+          test -f app/build/outputs/apk/release/app-release.apk
+          cp app/build/outputs/apk/release/app-release.apk dist-apk/LiveTV-release.apk
+
+      - name: Clean up temporary release keystore
+        if: always()
+        shell: bash
+        run: |
+          rm -f "${{ runner.temp }}/upload-key.jks"
+
+      - name: Upload Signed Release APK artifact
+        if: steps.release_secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiveTV-release-apk
+          path: dist-apk/LiveTV-release.apk
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: LiveTV-*-apk
+          merge-multiple: true
+          path: release-apks
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-apks/*.apk
