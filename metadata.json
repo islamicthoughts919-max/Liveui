@@ -1,0 +1,6 @@
+{
+  "name": "Live TV",
+  "description": "Premium native Android Live TV player for Stremio-compatible add-ons with built-in Media3 ExoPlayer, intelligent confidence-based channel classification, and Android TV remote support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

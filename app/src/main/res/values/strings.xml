@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">Live TV</string>
+    <string name="onboarding_heading">Welcome to Live TV</string>
+    <string name="onboarding_subtitle">Connect your Stremio add-on to discover and watch live television.</string>
+    <string name="manifest_url_label">Add-on manifest URL</string>
+    <string name="manifest_url_placeholder">https://example.com/manifest.json</string>
+    <string name="optional_addon_name">Add-on name (optional)</string>
+    <string name="paste_url">Paste URL</string>
+    <string name="connect">Connect</string>
+    <string name="import_channels">Import Channels</string>
+    <string name="cancel">Cancel</string>
+    <string name="retry">Retry</string>
+    <string name="live_badge">LIVE</string>
+    <string name="review_required">Review Required</string>
+    <string name="all_channels">All Channels</string>
+    <string name="favourites">Favourites</string>
+    <string name="continue_watching">Continue Watching</string>
+    <string name="recently_watched">Recently Watched</string>
+    <string name="popular_categories">Popular Categories</string>
+    <string name="countries">Countries</string>
+    <string name="languages">Languages</string>
+    <string name="hd_channels">HD Channels</string>
+    <string name="sd_channels">SD Channels</string>
+    <string name="unknown">Unknown</string>
+    <string name="search_hint">Search channels, country, language, genre…</string>
+    <string name="no_addons_title">No add-ons connected</string>
+    <string name="no_addons_body">Add a compatible Stremio Live TV manifest URL to begin discovering channels.</string>
+    <string name="about_description">Native Android Live TV player built for Stremio-compatible add-ons using AndroidX Media3 ExoPlayer. All classification, favourites, and preferences are stored privately on your device.</string>
+</resources>
+

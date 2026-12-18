@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Uses standard platform TLS certificate validation. Cleartext permitted solely so
+         compatible direct HTTP Live TV broadcast streams can play while HTTPS is always preferred. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

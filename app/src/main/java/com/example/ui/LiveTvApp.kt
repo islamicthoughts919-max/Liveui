@@ -1,0 +1,507 @@
+package com.example.ui
+
+import android.app.UiModeManager
+import android.content.Context
+import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.RateReview
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.GlassPanel
+import com.example.ui.components.MobileBottomNavBar
+import com.example.ui.components.MobileDrawerContent
+import com.example.ui.components.TvNavigationRail
+import com.example.ui.screens.AddonConnectionForm
+import com.example.ui.screens.AddonsScreen
+import com.example.ui.screens.DimensionKind
+import com.example.ui.screens.DimensionsScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LiveTvScreen
+import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.PlayerScreen
+import com.example.ui.screens.ReviewCenterScreen
+import com.example.ui.screens.SettingsScreen
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LiveTvApp(
+    viewModel: LiveTvViewModel,
+    okHttpClient: OkHttpClient
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val filters by viewModel.filterState.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val activePlayer by viewModel.activePlayer.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val refreshingAddonId by viewModel.refreshingAddonId.collectAsStateWithLifecycle()
+    val showAddAddonDialog by viewModel.showAddAddonDialog.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var currentDestination by rememberSaveable { mutableStateOf(AppDestination.HOME) }
+    val context = LocalContext.current
+    val isTvDevice = remember(context) {
+        val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    // Loading gate before Room/DataStore emit first state
+    if (!state.isInitialLoaded) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        }
+        return
+    }
+
+    // Full-screen built-in Media3 ExoPlayer overlays everything when a channel is active
+    val playerSnapshot = activePlayer
+    if (playerSnapshot != null) {
+        PlayerScreen(
+            playerState = playerSnapshot,
+            okHttpClient = okHttpClient,
+            aspectRatioMode = state.preferences.aspectRatioMode,
+            onAspectRatioChange = { viewModel.setAspectRatio(it) },
+            onToggleFavourite = { viewModel.toggleFavourite(it) },
+            onSwitchChannel = { viewModel.switchChannel(it) },
+            onSelectChannel = { viewModel.openChannel(it, playerSnapshot.playlist) },
+            onSelectStream = { viewModel.selectStream(it) },
+            onRetry = { viewModel.retryCurrentChannel() },
+            onResolutionDetected = { key, q, res -> viewModel.onResolutionDetected(key, q, res) },
+            onStreamStartedSuccessfully = { key, stream -> viewModel.onStreamStartedSuccessfully(key, stream) },
+            onStreamFailed = { key, reason -> viewModel.onStreamPlaybackFailed(key, reason) },
+            onClose = { viewModel.closePlayer() }
+        )
+        return
+    }
+
+    // First-launch onboarding when no add-ons are connected yet
+    if (state.addons.isEmpty()) {
+        OnboardingScreen(
+            connectionState = connectionState,
+            onConnect = { viewModel.validateAddonUrl(it) },
+            onImport = { report, name -> viewModel.importValidatedAddon(report, name) },
+            onResetConnection = { viewModel.resetConnectionState() }
+        )
+        return
+    }
+
+    // Back from secondary tabs returns cleanly to Home
+    BackHandler(enabled = currentDestination != AppDestination.HOME) {
+        currentDestination = AppDestination.HOME
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        val useSideRail = isTvDevice || maxWidth >= 780.dp
+        val drawerState = rememberDrawerState(DrawerValue.Closed)
+
+        val mainContent: @Composable () -> Unit = {
+            AnimatedContent(
+                targetState = currentDestination,
+                label = "destinationTransition",
+                modifier = Modifier.fillMaxSize()
+            ) { dest ->
+                when (dest) {
+                    AppDestination.HOME -> HomeScreen(
+                        state = state,
+                        onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
+                        onToggleFavourite = { viewModel.toggleFavourite(it) },
+                        onNavigate = { currentDestination = it },
+                        onFilterCountry = { country ->
+                            viewModel.updateFilters {
+                                ChannelFilterState(
+                                    country = country,
+                                    includeUnknown = state.preferences.includeUnknownInFilters
+                                )
+                            }
+                            currentDestination = AppDestination.LIVE_TV
+                        },
+                        onFilterLanguage = { lang ->
+                            viewModel.updateFilters {
+                                ChannelFilterState(
+                                    language = lang,
+                                    includeUnknown = state.preferences.includeUnknownInFilters
+                                )
+                            }
+                            currentDestination = AppDestination.LIVE_TV
+                        },
+                        onFilterGenre = { genre ->
+                            viewModel.updateFilters {
+                                ChannelFilterState(
+                                    genre = genre,
+                                    includeUnknown = state.preferences.includeUnknownInFilters
+                                )
+                            }
+                            currentDestination = AppDestination.LIVE_TV
+                        },
+                        onFilterQuality = { q ->
+                            viewModel.updateFilters {
+                                ChannelFilterState(
+                                    quality = q,
+                                    includeUnknown = state.preferences.includeUnknownInFilters
+                                )
+                            }
+                            currentDestination = AppDestination.LIVE_TV
+                        },
+                        onAddAddon = { currentDestination = AppDestination.ADDONS }
+                    )
+
+                    AppDestination.LIVE_TV -> {
+                        val filtered = remember(state.channels, filters, searchQuery) {
+                            viewModel.filterChannels(state.channels, filters, searchQuery)
+                        }
+                        LiveTvScreen(
+                            title = "All Channels",
+                            state = state,
+                            channels = filtered,
+                            filters = filters,
+                            searchQuery = searchQuery,
+                            onSearchChange = { viewModel.setSearchQuery(it) },
+                            onUpdateFilters = { viewModel.updateFilters(it) },
+                            onClearFilters = { viewModel.clearFilters() },
+                            onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
+                            onToggleFavourite = { viewModel.toggleFavourite(it) }
+                        )
+                    }
+
+                    AppDestination.COUNTRIES -> DimensionsScreen(
+                        kind = DimensionKind.COUNTRY,
+                        entries = state.countryCounts,
+                        onSelectEntry = { country ->
+                            viewModel.updateFilters {
+                                ChannelFilterState(
+                                    country = country,
+                                    includeUnknown = state.preferences.includeUnknownInFilters
+                                )
+                            }
+                            currentDestination = AppDestination.LIVE_TV
+                        }
+                    )
+
+                    AppDestination.LANGUAGES -> DimensionsScreen(
+                        kind = DimensionKind.LANGUAGE,
+                        entries = state.languageCounts,
+                        onSelectEntry = { lang ->
+                            viewModel.updateFilters {
+                                ChannelFilterState(
+                                    language = lang,
+                                    includeUnknown = state.preferences.includeUnknownInFilters
+                                )
+                            }
+                            currentDestination = AppDestination.LIVE_TV
+                        }
+                    )
+
+                    AppDestination.CATEGORIES -> DimensionsScreen(
+                        kind = DimensionKind.CATEGORY,
+                        entries = state.genreCounts,
+                        onSelectEntry = { genre ->
+                            viewModel.updateFilters {
+                                ChannelFilterState(
+                                    genre = genre,
+                                    includeUnknown = state.preferences.includeUnknownInFilters
+                                )
+                            }
+                            currentDestination = AppDestination.LIVE_TV
+                        }
+                    )
+
+                    AppDestination.FAVOURITES -> {
+                        val filtered = remember(state.favourites, filters, searchQuery) {
+                            viewModel.filterChannels(state.favourites, filters, searchQuery)
+                        }
+                        LiveTvScreen(
+                            title = "Favourites",
+                            state = state,
+                            channels = filtered,
+                            filters = filters,
+                            searchQuery = searchQuery,
+                            onSearchChange = { viewModel.setSearchQuery(it) },
+                            onUpdateFilters = { viewModel.updateFilters(it) },
+                            onClearFilters = { viewModel.clearFilters() },
+                            onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
+                            onToggleFavourite = { viewModel.toggleFavourite(it) },
+                            showSearchAndFilters = state.favourites.isNotEmpty(),
+                            emptyTitle = "No favourite channels yet",
+                            emptyMessage = "Tap the heart icon on any channel card or inside the player to pin it here."
+                        )
+                    }
+
+                    AppDestination.SEARCH -> {
+                        val filtered = remember(state.channels, filters, searchQuery) {
+                            viewModel.filterChannels(state.channels, filters, searchQuery)
+                        }
+                        LiveTvScreen(
+                            title = "Search Results",
+                            state = state,
+                            channels = filtered,
+                            filters = filters,
+                            searchQuery = searchQuery,
+                            onSearchChange = { viewModel.setSearchQuery(it) },
+                            onUpdateFilters = { viewModel.updateFilters(it) },
+                            onClearFilters = { viewModel.clearFilters() },
+                            onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
+                            onToggleFavourite = { viewModel.toggleFavourite(it) }
+                        )
+                    }
+
+                    AppDestination.REVIEW -> ReviewCenterScreen(
+                        reviewChannels = state.reviewRequiredChannels,
+                        duplicateCandidates = state.duplicateCandidates,
+                        onConfirm = { key, c, l, q, g -> viewModel.confirmClassification(key, c, l, q, g) },
+                        onBulkConfirm = { viewModel.bulkConfirmChannels(it) },
+                        onLeaveUnclassified = { viewModel.leaveUnclassified(it) },
+                        onSkip = { viewModel.skipReview(it) },
+                        onMergeDuplicate = { viewModel.mergeDuplicate(it) },
+                        onDismissDuplicate = { viewModel.dismissDuplicate(it) },
+                        onPlayChannel = { viewModel.openChannel(it, state.reviewRequiredChannels) }
+                    )
+
+                    AppDestination.ADDONS -> AddonsScreen(
+                        addons = state.addons,
+                        removedCandidates = state.removedCandidates,
+                        refreshingAddonId = refreshingAddonId,
+                        onAddAddon = { viewModel.openAddAddonDialog() },
+                        onRefreshAddon = { viewModel.refreshAddon(it) },
+                        onRemoveAddon = { viewModel.removeAddon(it) },
+                        onKeepRemoved = { viewModel.keepRemovedChannels(it) },
+                        onDeleteRemoved = { viewModel.deleteAllRemovedChannels() }
+                    )
+
+                    AppDestination.SETTINGS -> SettingsScreen(
+                        preferences = state.preferences,
+                        addonCount = state.addons.size,
+                        channelCount = state.channels.size,
+                        reviewCount = state.reviewRequiredChannels.size,
+                        onManageAddons = { currentDestination = AppDestination.ADDONS },
+                        onRefreshAll = { viewModel.refreshAllAddons() },
+                        onOpenReviewCenter = { currentDestination = AppDestination.REVIEW },
+                        onDefaultQualityChange = { viewModel.setDefaultQuality(it) },
+                        onAspectRatioChange = { viewModel.setAspectRatio(it) },
+                        onAutoPlayNextChange = { viewModel.setAutoPlayNext(it) },
+                        onRememberLastChange = { viewModel.setRememberLastChannel(it) },
+                        onIncludeUnknownChange = { viewModel.setIncludeUnknownInFilters(it) },
+                        onAutoEnrichChange = { viewModel.setAutoEnrichMetadata(it) },
+                        onConfirmMediumChange = { viewModel.setConfirmMediumConfidence(it) },
+                        onCacheCleared = {
+                            scope.launch { snackbarHostState.showSnackbar("Image cache cleared.") }
+                        },
+                        onResetAllData = { viewModel.resetAllAppData() }
+                    )
+                }
+            }
+        }
+
+        if (useSideRail) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                TvNavigationRail(
+                    current = currentDestination,
+                    reviewCount = state.reviewRequiredChannels.size,
+                    onSelect = { currentDestination = it }
+                )
+                Scaffold(
+                    modifier = Modifier.weight(1f),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    topBar = {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 24.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = currentDestination.label,
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { viewModel.refreshAllAddons() },
+                                enabled = refreshingAddonId == null
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh add-ons",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                ) { padding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(padding)
+                            .navigationBarsPadding()
+                    ) {
+                        mainContent()
+                    }
+                }
+            }
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    MobileDrawerContent(
+                        current = currentDestination,
+                        reviewCount = state.reviewRequiredChannels.size,
+                        onSelect = { dest ->
+                            currentDestination = dest
+                            scope.launch { drawerState.close() }
+                        }
+                    )
+                }
+            ) {
+                Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    text = if (currentDestination == AppDestination.HOME) "Live TV" else currentDestination.label,
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                            },
+                            navigationIcon = {
+                                IconButton(
+                                    onClick = { scope.launch { drawerState.open() } },
+                                    modifier = Modifier.testTag("menu_drawer_button")
+                                ) {
+                                    Icon(Icons.Rounded.Menu, contentDescription = "Open navigation menu")
+                                }
+                            },
+                            actions = {
+                                if (state.reviewRequiredChannels.isNotEmpty() && currentDestination != AppDestination.REVIEW) {
+                                    IconButton(
+                                        onClick = { currentDestination = AppDestination.REVIEW },
+                                        modifier = Modifier.testTag("topbar_review_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.RateReview,
+                                            contentDescription = "Review required",
+                                            tint = MaterialTheme.colorScheme.tertiary
+                                        )
+                                    }
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.background,
+                                titleContentColor = MaterialTheme.colorScheme.onBackground
+                            )
+                        )
+                    },
+                    bottomBar = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface)
+                                .navigationBarsPadding()
+                        ) {
+                            MobileBottomNavBar(
+                                current = currentDestination,
+                                onSelect = { currentDestination = it }
+                            )
+                        }
+                    }
+                ) { innerPadding ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        mainContent()
+                    }
+                }
+            }
+        }
+    }
+
+    // Add additional Stremio add-on modal
+    if (showAddAddonDialog) {
+        Dialog(
+            onDismissRequest = { viewModel.closeAddAddonDialog() },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            GlassPanel(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .padding(16.dp),
+                shape = RoundedCornerShape(22.dp)
+            ) {
+                AddonConnectionForm(
+                    connectionState = connectionState,
+                    onConnect = { viewModel.validateAddonUrl(it) },
+                    onImport = { report, name -> viewModel.importValidatedAddon(report, name) },
+                    onResetConnection = { viewModel.resetConnectionState() },
+                    onDismiss = { viewModel.closeAddAddonDialog() },
+                    modifier = Modifier.padding(20.dp)
+                )
+            }
+        }
+    }
+}
