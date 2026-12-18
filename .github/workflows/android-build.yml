@@ -41,20 +41,57 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK Platform 37.0 & Build Tools
+      - name: Configure Android SDK & install Platform 37.0
         shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" || {
-            echo "Fallback: querying available Android 37 SDK packages..."
-            PLATFORM_PKG=$(sdkmanager --list | awk '/platforms;android-37/{print $1; exit}')
-            BUILD_TOOLS_PKG=$(sdkmanager --list | awk '/build-tools;37\./{print $1; exit}')
-            if [ -n "$PLATFORM_PKG" ]; then sdkmanager "$PLATFORM_PKG"; fi
-            if [ -n "$BUILD_TOOLS_PKG" ]; then sdkmanager "$BUILD_TOOLS_PKG"; fi
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "Using ANDROID_SDK_ROOT=$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/bin/sdkmanager" \
+            "$SDK_ROOT/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          fi
+
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found; installing Android command-line tools..."
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/cmdline-tools.zip"
+            unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-extract"
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv "$RUNNER_TEMP/cmdline-extract/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf "$RUNNER_TEMP/cmdline-tools.zip" "$RUNNER_TEMP/cmdline-extract"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" || {
+            echo "Exact android-37.0 package not matched; searching available Android 37 packages..."
+            set +o pipefail
+            PLATFORM_PKG=$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --list | awk '/platforms;android-37/{print $1; exit}')
+            BUILD_TOOLS_PKG=$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --list | awk '/build-tools;37\./{print $1; exit}')
+            set -o pipefail
+            if [ -n "$PLATFORM_PKG" ]; then "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$PLATFORM_PKG"; fi
+            if [ -n "$BUILD_TOOLS_PKG" ]; then "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$BUILD_TOOLS_PKG"; fi
           }
+          ls -la "$SDK_ROOT/platforms" "$SDK_ROOT/build-tools"
 
       - name: Prepare Gradle command
         shell: bash
