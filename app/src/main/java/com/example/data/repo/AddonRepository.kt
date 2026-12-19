@@ -261,7 +261,7 @@ class AddonRepository(
 
             val preserveUser = existing?.userConfirmed == true
             val effectiveStatus = when {
-                preserveUser -> existing!!.classificationStatus
+                existing != null && preserveUser -> existing.classificationStatus
                 existing?.classificationStatus == ClassificationStatus.USER_SKIPPED.name ->
                     ClassificationStatus.USER_SKIPPED.name
                 existing?.classificationStatus == ClassificationStatus.USER_UNCLASSIFIED.name ->

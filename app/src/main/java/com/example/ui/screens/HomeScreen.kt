@@ -59,6 +59,9 @@ import com.example.ui.components.LiveBadge
 import com.example.ui.components.MetadataPill
 import com.example.ui.components.QualityBadge
 import com.example.ui.components.SectionHeader
+import com.example.ui.theme.glassBorderBrush
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Color
 
 @Composable
 fun HomeScreen(
@@ -390,16 +393,21 @@ private fun ContinueWatchingHero(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(24.dp))
             .onFocusChanged { isFocused = it.isFocused }
             .clickable(onClick = onPlay)
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                brush = if (isFocused) {
+                    Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary))
+                } else {
+                    glassBorderBrush(accent = MaterialTheme.colorScheme.primary, topAlpha = 0.34f, accentAlpha = 0.28f)
+                },
+                shape = RoundedCornerShape(24.dp)
+            )
             .testTag("continue_watching_hero"),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            if (isFocused) 2.5.dp else 1.dp,
-            if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-        )
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.62f)
     ) {
         Box(
             modifier = Modifier
@@ -407,8 +415,8 @@ private fun ContinueWatchingHero(
                 .background(
                     Brush.horizontalGradient(
                         listOf(
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            MaterialTheme.colorScheme.surfaceContainer
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            Color.White.copy(alpha = 0.06f)
                         )
                     )
                 )
@@ -478,16 +486,21 @@ private fun ReviewRequiredBanner(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .onFocusChanged { isFocused = it.isFocused }
             .clickable(onClick = onOpenReview)
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                brush = if (isFocused) {
+                    Brush.linearGradient(listOf(MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.tertiary))
+                } else {
+                    glassBorderBrush(accent = MaterialTheme.colorScheme.tertiary, topAlpha = 0.30f, accentAlpha = 0.25f)
+                },
+                shape = RoundedCornerShape(20.dp)
+            )
             .testTag("review_required_banner"),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
-        border = BorderStroke(
-            if (isFocused) 2.5.dp else 1.dp,
-            if (isFocused) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
-        )
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
     ) {
         Row(
             modifier = Modifier

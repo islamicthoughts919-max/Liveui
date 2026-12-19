@@ -82,6 +82,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,6 +114,7 @@ import com.example.player.CastManager
 import com.example.player.CastUiState
 import com.example.player.PlayerController
 import com.example.ui.ActivePlayerState
+import com.example.ui.streamAttemptKey
 import com.example.ui.components.ActiveCastOverlay
 import com.example.ui.components.ChannelLogoBox
 import com.example.ui.components.GlassPanel
@@ -123,7 +125,10 @@ import com.example.ui.components.PlayerDrawerItemSurface
 import com.example.ui.components.PlayerFocusIconButton
 import com.example.ui.components.PlayerFocusPill
 import com.example.ui.components.QualityBadge
+import com.example.ui.theme.GlassChromeSurface
 import com.example.ui.theme.LiveCrimson
+import com.example.ui.theme.glassBorderBrush
+import com.example.ui.theme.glassFillBrush
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import java.text.SimpleDateFormat
@@ -154,7 +159,7 @@ fun PlayerScreen(
     onRetry: () -> Unit,
     onResolutionDetected: (channelKey: String, quality: String, resolution: String) -> Unit,
     onStreamStartedSuccessfully: (channelKey: String, stream: StremioStream) -> Unit,
-    onStreamFailed: (channelKey: String, reason: String) -> Unit,
+    onStreamFailed: (channelKey: String, stream: StremioStream?, reason: String) -> Unit,
     onEditClassification: (ChannelEntity) -> Unit = {},
     onChannelOptions: (ChannelEntity) -> Unit = {},
     castManager: CastManager? = null,
@@ -178,20 +183,25 @@ fun PlayerScreen(
     var interactionTick by remember { mutableIntStateOf(0) }
     var playPauseFocused by remember { mutableStateOf(false) }
 
+    val latestPlayerState by rememberUpdatedState(playerState)
+    val latestOnResolutionDetected by rememberUpdatedState(onResolutionDetected)
+    val latestOnStreamStartedSuccessfully by rememberUpdatedState(onStreamStartedSuccessfully)
+    val latestOnStreamFailed by rememberUpdatedState(onStreamFailed)
+
     val controller = remember(context) {
         PlayerController(
             context = context,
             okHttpClient = okHttpClient,
             onResolutionDetected = { q, res ->
-                onResolutionDetected(playerState.channel.channelKey, q, res)
+                latestOnResolutionDetected(latestPlayerState.channel.channelKey, q, res)
             },
             onStreamStartedSuccessfully = {
-                playerState.selectedStream?.let { stream ->
-                    onStreamStartedSuccessfully(playerState.channel.channelKey, stream)
+                latestPlayerState.selectedStream?.let { stream ->
+                    latestOnStreamStartedSuccessfully(latestPlayerState.channel.channelKey, stream)
                 }
             },
-            onStreamFailed = { reason ->
-                onStreamFailed(playerState.channel.channelKey, reason)
+            onStreamFailed = { stream, reason ->
+                latestOnStreamFailed(latestPlayerState.channel.channelKey, stream, reason)
             }
         )
     }
@@ -226,17 +236,26 @@ fun PlayerScreen(
         }
     }
 
+    val isAutoTryingAnother = playerState.isSwitchingStream ||
+        (playerState.tryingSourceMessage != null &&
+            playerState.resolutionError == null &&
+            playerState.allStreamsExhaustedError == null)
+    val errorText = when {
+        playerState.resolutionError != null -> playerState.resolutionError
+        playerState.allStreamsExhaustedError != null -> playerState.allStreamsExhaustedError
+        isAutoTryingAnother -> null
+        else -> null
+    }
+
     // Auto-hide controls after 5s while playing smoothly; resets on every remote/key interaction
-    LaunchedEffect(controlsVisible, playback.isPlaying, activeSheet, interactionTick, castState.isConnected) {
+    LaunchedEffect(controlsVisible, playback.isPlaying, activeSheet, interactionTick, castState.isConnected, errorText) {
         if (controlsVisible && playback.isPlaying && activeSheet == PlayerOverlaySheet.NONE &&
-            playback.errorMessage == null && playerState.resolutionError == null && !castState.isConnected
+            errorText == null && !isAutoTryingAnother && !castState.isConnected
         ) {
             delay(5000)
             controlsVisible = false
         }
     }
-
-    val errorText = playerState.resolutionError ?: playback.errorMessage
 
     // Deterministic focus handoff between hidden player root, controls overlay, drawers, and error card
     LaunchedEffect(controlsVisible, activeSheet, errorText != null, playerState.isResolving, castState.isConnected) {
@@ -408,28 +427,56 @@ fun PlayerScreen(
             )
         }
 
-        // Loading / Buffering indicator
-        if (!castState.isConnected && (playerState.isResolving || (playback.isBuffering && playback.errorMessage == null && playerState.resolutionError == null))) {
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+        // Loading / Buffering / Automatic Failover indicator
+        val showLoadingIndicator = !castState.isConnected && errorText == null &&
+            (playerState.isResolving || playerState.isSwitchingStream || playback.isBuffering || isAutoTryingAnother)
+        if (showLoadingIndicator) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = GlassChromeSurface,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp)
+                    .border(1.dp, glassBorderBrush(accent = MaterialTheme.colorScheme.primary), RoundedCornerShape(20.dp))
+                    .testTag("player_loading_indicator")
             ) {
-                CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.primary,
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(44.dp)
-                )
-                Text(
-                    text = if (playerState.isResolving) "Resolving live stream…" else "Buffering…",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White
-                )
+                Column(
+                    modifier = Modifier
+                        .background(glassFillBrush(Color.White.copy(alpha = 0.08f), Color.Transparent))
+                        .padding(horizontal = 22.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Text(
+                        text = when {
+                            playerState.isResolving -> "Resolving live streams…"
+                            !playerState.tryingSourceMessage.isNullOrBlank() -> playerState.tryingSourceMessage
+                            else -> "Buffering…"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.testTag("player_trying_source_text")
+                    )
+                    if (!playerState.isResolving && playerState.failedStreamKeys.isNotEmpty() && playerState.playableStreams.size > 1) {
+                        val remaining = (playerState.playableStreams.size - playerState.failedStreamKeys.size).coerceAtLeast(0)
+                        Text(
+                            text = "${playerState.failedStreamKeys.size} failed • $remaining remaining",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.76f)
+                        )
+                    }
+                }
             }
         }
 
-        // Error overlay with Retry + Stream Switch (when multiple sources exist)
-        if (!castState.isConnected && errorText != null && !playerState.isResolving) {
+        // Error overlay (shown only after all available stream sources are exhausted or resolution failed)
+        if (!castState.isConnected && errorText != null && !playerState.isResolving && !playerState.isSwitchingStream) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -465,11 +512,7 @@ fun PlayerScreen(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
-                                onClick = {
-                                    val stream = playerState.selectedStream
-                                    if (stream != null) controller.playStream(stream)
-                                    else onRetry()
-                                },
+                                onClick = { onRetry() },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .height(48.dp)
@@ -477,7 +520,7 @@ fun PlayerScreen(
                             ) {
                                 Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Retry")
+                                Text(if (playerState.playableStreams.size > 1) "Retry All" else "Retry")
                             }
                             if (playerState.playableStreams.size > 1) {
                                 OutlinedButton(
@@ -754,8 +797,9 @@ fun PlayerScreen(
                                 )
                             }
                             if (playerState.playableStreams.isNotEmpty()) {
-                                val selectedIdx = playerState.playableStreams.indexOfFirst {
-                                    it.index == playerState.selectedStream?.index && it.url == playerState.selectedStream?.url
+                                val selectedIdx = playerState.playableStreams.indexOfFirst { stream ->
+                                    val sel = playerState.selectedStream
+                                    sel != null && stream.index == sel.index && stream.url == sel.url
                                 }.takeIf { it >= 0 }
                                 val srcLabel = if (playerState.playableStreams.size > 1 && selectedIdx != null) {
                                     "Src ${selectedIdx + 1}/${playerState.playableStreams.size}"
@@ -895,8 +939,11 @@ fun PlayerScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(playerState.playableStreams, key = { "stream_${it.index}_${it.url}" }) { stream ->
-                                val isSelected = playerState.selectedStream?.index == stream.index &&
-                                    playerState.selectedStream?.url == stream.url
+                                val key = streamAttemptKey(stream)
+                                val sel = playerState.selectedStream
+                                val isSelected = sel != null && sel.index == stream.index && sel.url == stream.url
+                                val isFailed = key in playerState.failedStreamKeys
+                                val isTrying = isSelected && (playerState.isSwitchingStream || playback.isBuffering || !playerState.tryingSourceMessage.isNullOrBlank())
                                 PlayerDrawerItemSurface(
                                     selected = isSelected,
                                     onClick = {
@@ -922,7 +969,19 @@ fun PlayerScreen(
                                                 containerColor = if (stream.isHttps) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
                                                 contentColor = if (stream.isHttps) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary
                                             )
-                                            if (isSelected) {
+                                            if (isFailed) {
+                                                MetadataPill(
+                                                    text = "FAILED",
+                                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                                    contentColor = MaterialTheme.colorScheme.error
+                                                )
+                                            } else if (isTrying) {
+                                                MetadataPill(
+                                                    text = "TRYING",
+                                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                                )
+                                            } else if (isSelected) {
                                                 MetadataPill(
                                                     text = "PLAYING",
                                                     containerColor = MaterialTheme.colorScheme.primary,
@@ -1231,11 +1290,11 @@ private fun ProgrammeStrip(
     val progress = ((nowMs - current.startTimeMs).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Color.Black.copy(alpha = 0.58f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0x99090E1C),
         modifier = Modifier
             .fillMaxWidth()
+            .border(1.dp, glassBorderBrush(topAlpha = 0.22f, accentAlpha = 0.14f), RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1292,13 +1351,18 @@ private fun OverlayDrawer(
         modifier = modifier
             .fillMaxHeight()
             .width(320.dp)
-            .focusGroup(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+            .focusGroup()
+            .border(
+                width = 1.dp,
+                brush = glassBorderBrush(topAlpha = 0.24f, accentAlpha = 0.16f),
+                shape = RoundedCornerShape(0.dp)
+            ),
+        color = GlassChromeSurface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(glassFillBrush(Color.White.copy(alpha = 0.06f), Color.Transparent))
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {

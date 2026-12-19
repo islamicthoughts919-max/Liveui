@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteForever
@@ -24,7 +25,6 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -138,7 +138,7 @@ fun SettingsScreen(
                 SettingsActionRow(
                     title = "Combine duplicate channels",
                     subtitle = "Optional manual action — channels are kept separate by default",
-                    icon = Icons.Rounded.MergeType,
+                    icon = Icons.AutoMirrored.Rounded.MergeType,
                     onClick = onConsolidateDuplicates
                 )
                 SettingsActionRow(

@@ -1,10 +1,10 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,11 +17,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.db.BouquetEntity
 import com.example.ui.components.EmptyStateView
+import com.example.ui.theme.glassBorderBrush
 
 /**
  * Sleek numbered Bouquets browser styled cleanly to match the requested layout:
@@ -62,9 +66,22 @@ fun BouquetsScreen(
     selectedBouquetKey: String?,
     onSelectBouquet: (BouquetEntity) -> Unit,
     onDeleteBouquet: (BouquetEntity) -> Unit = {},
+    onDeleteBouquets: (List<BouquetEntity>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var pendingDelete by remember { mutableStateOf<BouquetEntity?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedKeys by remember { mutableStateOf(emptySet<String>()) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedKeys = emptySet()
+    }
+
+    val selectedBouquets = remember(bouquets, selectedKeys) {
+        bouquets.filter { it.bouquetKey in selectedKeys }
+    }
 
     if (bouquets.isEmpty()) {
         EmptyStateView(
@@ -77,15 +94,98 @@ fun BouquetsScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Tracked uppercase header matching the screenshot aesthetic
-        Text(
-            text = "BOUQUETS (${bouquets.size})",
-            style = MaterialTheme.typography.labelLarge,
-            fontFamily = FontFamily.Monospace,
-            letterSpacing = 2.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp)
-        )
+        if (selectionMode) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.68f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .border(
+                        width = 1.dp,
+                        brush = glassBorderBrush(accent = MaterialTheme.colorScheme.primary, topAlpha = 0.34f, accentAlpha = 0.30f),
+                        shape = RoundedCornerShape(16.dp)
+                    )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            selectionMode = false
+                            selectedKeys = emptySet()
+                        },
+                        modifier = Modifier.testTag("cancel_bouquet_multi_select_button")
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancel bouquet selection")
+                    }
+                    Text(
+                        text = "${selectedBouquets.size} selected",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            selectedKeys = if (selectedBouquets.size == bouquets.size) {
+                                emptySet()
+                            } else {
+                                bouquets.map { it.bouquetKey }.toSet()
+                            }
+                        },
+                        modifier = Modifier.testTag("select_all_bouquets_button")
+                    ) {
+                        Text(if (selectedBouquets.size == bouquets.size && bouquets.isNotEmpty()) "None" else "All")
+                    }
+                    IconButton(
+                        onClick = { if (selectedBouquets.isNotEmpty()) showBulkDeleteConfirm = true },
+                        enabled = selectedBouquets.isNotEmpty(),
+                        modifier = Modifier.testTag("bulk_delete_bouquets_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete selected bouquets",
+                            tint = if (selectedBouquets.isNotEmpty()) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "BOUQUETS (${bouquets.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 2.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        selectionMode = true
+                        selectedKeys = emptySet()
+                    },
+                    modifier = Modifier.testTag("toggle_bouquet_multi_select_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Checklist,
+                        contentDescription = "Select multiple bouquets",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
         HorizontalDivider(
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
             thickness = 1.dp
@@ -101,11 +201,24 @@ fun BouquetsScreen(
                 key = { _, b -> b.bouquetKey },
                 contentType = { _, _ -> "bouquet_row" }
             ) { index, bouquet ->
+                val isChecked = bouquet.bouquetKey in selectedKeys
                 BouquetRow(
                     number = index + 1,
                     bouquet = bouquet,
-                    selected = bouquet.bouquetKey == selectedBouquetKey,
-                    onClick = { onSelectBouquet(bouquet) },
+                    selected = if (selectionMode) isChecked else bouquet.bouquetKey == selectedBouquetKey,
+                    selectionMode = selectionMode,
+                    isChecked = isChecked,
+                    onClick = {
+                        if (selectionMode) {
+                            selectedKeys = if (isChecked) {
+                                selectedKeys - bouquet.bouquetKey
+                            } else {
+                                selectedKeys + bouquet.bouquetKey
+                            }
+                        } else {
+                            onSelectBouquet(bouquet)
+                        }
+                    },
                     onDeleteClick = { pendingDelete = bouquet }
                 )
             }
@@ -143,6 +256,40 @@ fun BouquetsScreen(
             }
         )
     }
+
+    if (showBulkDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            title = { Text("Delete ${selectedBouquets.size} bouquet(s)?") },
+            text = {
+                Text(
+                    "Delete the selected ${selectedBouquets.size} bouquet(s) and all channels exclusive to them? Channels that also exist in remaining bouquets will be kept. Refreshing the add-on may re-import them."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBulkDeleteConfirm = false
+                        onDeleteBouquets(selectedBouquets)
+                        selectionMode = false
+                        selectedKeys = emptySet()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_bulk_delete_bouquets_button")
+                ) {
+                    Text("Delete Selected")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -150,6 +297,8 @@ private fun BouquetRow(
     number: Int,
     bouquet: BouquetEntity,
     selected: Boolean,
+    selectionMode: Boolean,
+    isChecked: Boolean,
     onClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -178,19 +327,26 @@ private fun BouquetRow(
             .padding(horizontal = 14.dp)
             .testTag("bouquet_row_${bouquet.orderIndex}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = numText,
-            style = MaterialTheme.typography.titleSmall,
-            fontFamily = FontFamily.Monospace,
-            color = if (bouquet.isIndiaPriority || selected || focused) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-            },
-            modifier = Modifier.width(30.dp)
-        )
+        if (selectionMode) {
+            Checkbox(
+                checked = isChecked,
+                onCheckedChange = null
+            )
+        } else {
+            Text(
+                text = numText,
+                style = MaterialTheme.typography.titleSmall,
+                fontFamily = FontFamily.Monospace,
+                color = if (bouquet.isIndiaPriority || selected || focused) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                },
+                modifier = Modifier.width(30.dp)
+            )
+        }
 
         Row(
             modifier = Modifier.weight(1f),
@@ -228,15 +384,17 @@ private fun BouquetRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        IconButton(
-            onClick = onDeleteClick,
-            modifier = Modifier.testTag("delete_bouquet_${bouquet.orderIndex}")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.DeleteOutline,
-                contentDescription = "Delete bouquet ${bouquet.displayName}",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-            )
+        if (!selectionMode) {
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier.testTag("delete_bouquet_${bouquet.orderIndex}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Delete bouquet ${bouquet.displayName}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                )
+            }
         }
     }
 }

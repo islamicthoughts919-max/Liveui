@@ -21,10 +21,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -256,7 +256,7 @@ fun ReviewCenterScreen(
                 EmptyStateView(
                     title = "No duplicate feeds detected",
                     message = "Regional, country, and language variants are preserved separately. Potential duplicates appear only when strong identity evidence matches.",
-                    icon = Icons.Rounded.MergeType
+                    icon = Icons.AutoMirrored.Rounded.MergeType
                 )
             } else {
                 LazyColumn(
@@ -464,7 +464,7 @@ private fun DuplicateCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Rounded.MergeType, null, tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.AutoMirrored.Rounded.MergeType, null, tint = MaterialTheme.colorScheme.primary)
                 Text(
                     text = candidate.confidenceLabel,
                     style = MaterialTheme.typography.titleMedium,

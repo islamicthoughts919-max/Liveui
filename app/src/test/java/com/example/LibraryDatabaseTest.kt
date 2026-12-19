@@ -18,6 +18,9 @@ import com.example.data.network.StremioStream
 import com.example.data.prefs.UserPreferences
 import com.example.data.repo.ChannelRepository
 import com.example.player.CastManager
+import com.example.ui.formatStreamTryingLabel
+import com.example.ui.nextStreamAfterFailure
+import com.example.ui.streamAttemptKey
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -546,5 +549,89 @@ class LibraryDatabaseTest {
                 StremioStream(3, url = "https://example.com/stream.m3u8?token=abc", sourceType = StreamSourceType.DIRECT_OTHER)
             )
         )
+    }
+
+    @Test
+    fun deleteBouquets_removesExclusiveChannelsAndPreservesRemainingShared() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "multi_bouquet_delete_test.db"
+        context.deleteDatabase(dbName)
+
+        val db = Room.databaseBuilder(context, LiveTvDatabase::class.java, dbName)
+            .addMigrations(LiveTvDatabase.MIGRATION_1_2, LiveTvDatabase.MIGRATION_2_3)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            db.bouquetDao().upsertBouquets(
+                listOf(
+                    BouquetEntity(bouquetKey = "b1", addonId = "a1", addonName = "Test", contentType = "tv", catalogId = "c1", catalogName = "One", displayName = "Test · One", channelCount = 2),
+                    BouquetEntity(bouquetKey = "b2", addonId = "a1", addonName = "Test", contentType = "tv", catalogId = "c2", catalogName = "Two", displayName = "Test · Two", channelCount = 2),
+                    BouquetEntity(bouquetKey = "b3", addonId = "a1", addonName = "Test", contentType = "tv", catalogId = "c3", catalogName = "Three", displayName = "Test · Three", channelCount = 1)
+                )
+            )
+            val onlyInB1 = ChannelEntity(channelKey = "ch::1", addonId = "a1", originalId = "1", contentType = "tv", name = "Only B1", bouquetKey = "b1", sourceCount = 1)
+            val onlyInB1B2 = ChannelEntity(channelKey = "ch::2", addonId = "a1", originalId = "2", contentType = "tv", name = "B1 And B2", bouquetKey = "b1", sourceCount = 2)
+            val sharedWithB3 = ChannelEntity(channelKey = "ch::3", addonId = "a1", originalId = "3", contentType = "tv", name = "B2 And B3", bouquetKey = "b2", sourceCount = 2)
+            db.channelDao().upsertChannels(listOf(onlyInB1, onlyInB1B2, sharedWithB3))
+            db.channelSourceDao().upsertSources(
+                listOf(
+                    ChannelSourceEntity("s1", onlyInB1.channelKey, "a1", "Test", "b1", "One", "1", "tv", onlyInB1.name),
+                    ChannelSourceEntity("s2a", onlyInB1B2.channelKey, "a1", "Test", "b1", "One", "2a", "tv", onlyInB1B2.name),
+                    ChannelSourceEntity("s2b", onlyInB1B2.channelKey, "a1", "Test", "b2", "Two", "2b", "tv", onlyInB1B2.name),
+                    ChannelSourceEntity("s3b", sharedWithB3.channelKey, "a1", "Test", "b2", "Two", "3b", "tv", sharedWithB3.name),
+                    ChannelSourceEntity("s3c", sharedWithB3.channelKey, "a1", "Test", "b3", "Three", "3c", "tv", sharedWithB3.name)
+                )
+            )
+
+            val repo = ChannelRepository(
+                apiClient = StremioApiClient(),
+                addonDao = db.addonDao(),
+                bouquetDao = db.bouquetDao(),
+                channelDao = db.channelDao(),
+                channelSourceDao = db.channelSourceDao(),
+                programmeDao = db.programmeDao(),
+                duplicateDao = db.duplicateDao()
+            )
+
+            val deletedChannels = repo.deleteBouquets(listOf("b1", "b2"))
+            assertEquals(2, deletedChannels)
+            assertEquals(null, db.bouquetDao().getBouquetByKey("b1"))
+            assertEquals(null, db.bouquetDao().getBouquetByKey("b2"))
+            assertTrue(db.bouquetDao().getBouquetByKey("b3") != null)
+            assertEquals(null, db.channelDao().getChannelByKey(onlyInB1.channelKey))
+            assertEquals(null, db.channelDao().getChannelByKey(onlyInB1B2.channelKey))
+
+            val surviving = db.channelDao().getChannelByKey(sharedWithB3.channelKey)!!
+            assertEquals("b3", surviving.bouquetKey)
+            assertEquals(1, surviving.sourceCount)
+        } finally {
+            db.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun streamFailover_triesEverySourceUntilExhaustedAndFormatsStatusMessage() {
+        val s1 = StremioStream(0, name = "Feed 1", url = "https://example.com/1.m3u8", sourceType = StreamSourceType.DIRECT_HLS, sourceOriginLabel = "India • FHD")
+        val s2 = StremioStream(1, name = "Feed 2", url = "https://example.com/2.m3u8", sourceType = StreamSourceType.DIRECT_HLS, sourceOriginLabel = "Backup • HD")
+        val s3 = StremioStream(2, name = "Feed 3", url = "https://example.com/3.m3u8", sourceType = StreamSourceType.DIRECT_HLS, sourceOriginLabel = "Mirror • SD")
+        val streams = listOf(s1, s2, s3)
+
+        val tried = mutableSetOf(streamAttemptKey(s1))
+        val nextAfter1 = nextStreamAfterFailure(streams, tried, streamAttemptKey(s1))
+        assertEquals(s2, nextAfter1)
+        val msg1to2 = formatStreamTryingLabel(nextAfter1!!, position = 2, total = 3, afterFailure = true, failedPosition = 1)
+        assertTrue(msg1to2.contains("Source 1/3 not working"))
+        assertTrue(msg1to2.contains("trying source 2/3"))
+        assertTrue(msg1to2.contains("Backup • HD"))
+
+        tried.add(streamAttemptKey(s2))
+        val nextAfter2 = nextStreamAfterFailure(streams, tried, streamAttemptKey(s2))
+        assertEquals(s3, nextAfter2)
+
+        tried.add(streamAttemptKey(s3))
+        val nextAfter3 = nextStreamAfterFailure(streams, tried, streamAttemptKey(s3))
+        assertEquals(null, nextAfter3)
     }
 }

@@ -52,12 +52,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.theme.BlurredGlassBackground
+import com.example.ui.theme.GlassChromeSurface
 import com.example.data.db.ChannelEntity
 import com.example.player.CastManager
 import com.example.ui.components.CastDialog
@@ -147,13 +150,11 @@ fun LiveTvApp(
 
     // Loading gate before Room/DataStore emit first state
     if (!state.isInitialLoaded) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-            contentAlignment = Alignment.Center
-        ) {
-            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        BlurredGlassBackground(isTv = isTvDevice) {
+            CircularProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.Center)
+            )
         }
         return
     }
@@ -161,12 +162,7 @@ fun LiveTvApp(
     // Graceful recovery UI if local DB or DataStore encountered an unexpected error on startup
     val loadError = state.loadError
     if (loadError != null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-            contentAlignment = Alignment.Center
-        ) {
+        BlurredGlassBackground(isTv = isTvDevice) {
             EmptyStateView(
                 title = "Unable to load library",
                 message = loadError,
@@ -194,7 +190,7 @@ fun LiveTvApp(
                 onRetry = { viewModel.retryCurrentChannel() },
                 onResolutionDetected = { key, q, res -> viewModel.onResolutionDetected(key, q, res) },
                 onStreamStartedSuccessfully = { key, stream -> viewModel.onStreamStartedSuccessfully(key, stream) },
-                onStreamFailed = { key, reason -> viewModel.onStreamPlaybackFailed(key, reason) },
+                onStreamFailed = { key, stream, reason -> viewModel.onStreamPlaybackFailed(key, stream, reason) },
                 onEditClassification = { editingChannel = it },
                 onChannelOptions = { actionTargetChannel = it },
                 castManager = castManager,
@@ -252,12 +248,14 @@ fun LiveTvApp(
 
     // First-launch onboarding when no add-ons are connected yet
     if (state.addons.isEmpty()) {
-        OnboardingScreen(
-            connectionState = connectionState,
-            onConnect = { viewModel.validateAddonUrl(it) },
-            onImport = { report, name -> viewModel.importValidatedAddon(report, name) },
-            onResetConnection = { viewModel.resetConnectionState() }
-        )
+        BlurredGlassBackground(isTv = isTvDevice) {
+            OnboardingScreen(
+                connectionState = connectionState,
+                onConnect = { viewModel.validateAddonUrl(it) },
+                onImport = { report, name -> viewModel.importValidatedAddon(report, name) },
+                onResetConnection = { viewModel.resetConnectionState() }
+            )
+        }
         return
     }
 
@@ -267,10 +265,9 @@ fun LiveTvApp(
     }
 
     CompositionLocalProvider(LocalIsTv provides isTvDevice) {
+    BlurredGlassBackground(isTv = isTvDevice) {
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+        modifier = Modifier.fillMaxSize()
     ) {
         val useSideRail = isTvDevice || maxWidth >= 780.dp
         val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -348,6 +345,9 @@ fun LiveTvApp(
                         },
                         onDeleteBouquet = { bouquet ->
                             viewModel.deleteBouquet(bouquet.bouquetKey, bouquet.displayName)
+                        },
+                        onDeleteBouquets = { selected ->
+                            viewModel.deleteBouquets(selected)
                         }
                     )
 
@@ -550,7 +550,7 @@ fun LiveTvApp(
                 )
                 Scaffold(
                     modifier = Modifier.weight(1f),
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = Color.Transparent,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
                         Row(
@@ -604,7 +604,7 @@ fun LiveTvApp(
                 }
             ) {
                 Scaffold(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = Color.Transparent,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
                         TopAppBar(
@@ -649,7 +649,7 @@ fun LiveTvApp(
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.background,
+                                containerColor = GlassChromeSurface,
                                 titleContentColor = MaterialTheme.colorScheme.onBackground
                             )
                         )
@@ -658,7 +658,7 @@ fun LiveTvApp(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surface)
+                                .background(GlassChromeSurface)
                                 .navigationBarsPadding()
                         ) {
                             MobileBottomNavBar(
@@ -764,6 +764,7 @@ fun LiveTvApp(
             currentStream = null,
             onDismiss = { showCastDialog = false }
         )
+    }
     }
     }
 }

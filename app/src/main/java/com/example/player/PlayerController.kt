@@ -83,10 +83,11 @@ class PlayerController(
     private val okHttpClient: OkHttpClient,
     private val onResolutionDetected: (quality: String, resolution: String) -> Unit = { _, _ -> },
     private val onStreamStartedSuccessfully: () -> Unit = {},
-    private val onStreamFailed: (String) -> Unit = {}
+    private val onStreamFailed: (StremioStream?, String) -> Unit = { _, _ -> }
 ) {
     private val trackSelector = DefaultTrackSelector(context)
     private var currentHeaders: Map<String, String> = emptyMap()
+    private var currentStream: StremioStream? = null
     private var startedCallbackFired = false
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(context)
@@ -237,6 +238,7 @@ class PlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val failedStream = currentStream
             val message = diagnosePlaybackError(error)
             _state.update {
                 it.copy(
@@ -245,7 +247,7 @@ class PlayerController(
                     errorMessage = message
                 )
             }
-            onStreamFailed(message)
+            onStreamFailed(failedStream, message)
         }
     }
 
@@ -254,11 +256,12 @@ class PlayerController(
     }
 
     fun playStream(stream: StremioStream) {
+        currentStream = stream
         val url = stream.url
         if (url.isNullOrBlank()) {
             val reason = stream.incompatibleReason ?: "No playable stream URL available."
             _state.update { it.copy(errorMessage = reason, isBuffering = false) }
-            onStreamFailed(reason)
+            onStreamFailed(stream, reason)
             return
         }
 
@@ -298,6 +301,7 @@ class PlayerController(
     }
 
     fun stop() {
+        currentStream = null
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
     }

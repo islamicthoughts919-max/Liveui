@@ -29,7 +29,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,6 +62,8 @@ import com.example.ui.ChannelSortOrder
 import com.example.ui.LiveTvUiState
 import com.example.ui.components.ChannelCard
 import com.example.ui.components.EmptyStateView
+import com.example.ui.theme.glassBorderBrush
+import androidx.compose.foundation.border
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -163,7 +165,7 @@ fun LiveTvScreen(
                     ) {
                         IconButton(onClick = { showSortMenu = true }) {
                             Icon(
-                                imageVector = Icons.Rounded.Sort,
+                                imageVector = Icons.AutoMirrored.Rounded.Sort,
                                 contentDescription = "Sort channels",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -246,9 +248,11 @@ fun LiveTvScreen(
                 // Expandable combined filter sheet
                 AnimatedVisibility(visible = showFilterPanel) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, glassBorderBrush(topAlpha = 0.24f, accentAlpha = 0.16f), RoundedCornerShape(18.dp))
                     ) {
                         Column(
                             modifier = Modifier
@@ -325,11 +329,16 @@ fun LiveTvScreen(
         // Result count bar with Multi-Select toggle & Full Bouquet Delete option
         if (selectionMode) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.68f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .border(
+                        width = 1.dp,
+                        brush = glassBorderBrush(accent = MaterialTheme.colorScheme.primary, topAlpha = 0.34f, accentAlpha = 0.30f),
+                        shape = RoundedCornerShape(16.dp)
+                    )
             ) {
                 Row(
                     modifier = Modifier

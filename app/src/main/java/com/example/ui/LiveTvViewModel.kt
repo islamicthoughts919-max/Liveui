@@ -96,8 +96,36 @@ data class ActivePlayerState(
     val playableStreams: List<StremioStream> = emptyList(),
     val incompatibleStreams: List<StremioStream> = emptyList(),
     val selectedStream: StremioStream? = null,
-    val upcomingProgrammes: List<ProgrammeEntity> = emptyList()
+    val upcomingProgrammes: List<ProgrammeEntity> = emptyList(),
+    val triedStreamKeys: Set<String> = emptySet(),
+    val failedStreamKeys: Set<String> = emptySet(),
+    val isSwitchingStream: Boolean = false,
+    val tryingSourceMessage: String? = null,
+    val allStreamsExhaustedError: String? = null
 )
+
+internal fun streamAttemptKey(stream: StremioStream): String = "${stream.index}|${stream.url.orEmpty()}"
+
+internal fun formatStreamTryingLabel(stream: StremioStream, position: Int, total: Int, afterFailure: Boolean, failedPosition: Int? = null): String {
+    val label = stream.sourceOriginLabel?.takeIf { it.isNotBlank() }
+        ?: stream.displayLabel.takeIf { it.isNotBlank() }
+        ?: "Stream $position"
+    val shortLabel = if (label.length > 44) label.take(43) + "…" else label
+    return when {
+        afterFailure && failedPosition != null -> "Source $failedPosition/$total not working — trying source $position/$total: $shortLabel"
+        total > 1 -> "Trying source $position/$total: $shortLabel"
+        else -> "Connecting to $shortLabel…"
+    }
+}
+
+internal fun nextStreamAfterFailure(
+    playableStreams: List<StremioStream>,
+    triedStreamKeys: Set<String>,
+    failedStreamKey: String?
+): StremioStream? {
+    val updatedTried = if (failedStreamKey != null) triedStreamKeys + failedStreamKey else triedStreamKeys
+    return playableStreams.firstOrNull { streamAttemptKey(it) !in updatedTried }
+}
 
 data class LiveTvUiState(
     val addons: List<AddonEntity> = emptyList(),
@@ -279,6 +307,7 @@ class LiveTvViewModel(
     val lastHiddenChannel: StateFlow<ChannelEntity?> = _lastHiddenChannel.asStateFlow()
 
     private var currentEpgJob: kotlinx.coroutines.Job? = null
+    private var failoverJob: kotlinx.coroutines.Job? = null
 
     fun clearStatusMessage() {
         _statusMessage.value = null
@@ -659,6 +688,22 @@ class LiveTvViewModel(
         }
     }
 
+    fun deleteBouquets(bouquets: List<BouquetEntity>) {
+        if (bouquets.isEmpty()) return
+        viewModelScope.launch {
+            val keys = bouquets.map { it.bouquetKey }
+            val deletedChannels = channelRepository.deleteBouquets(keys)
+            if (_filterState.value.bouquetKey in keys) {
+                clearFilters()
+            }
+            _statusMessage.value = if (deletedChannels > 0) {
+                "Deleted ${bouquets.size} bouquet(s) and $deletedChannels exclusive channel(s)."
+            } else {
+                "Deleted ${bouquets.size} bouquet(s) (shared channels kept)."
+            }
+        }
+    }
+
     fun confirmClassification(
         channelKey: String,
         country: String?,
@@ -726,6 +771,7 @@ class LiveTvViewModel(
     // --- Built-in Player & Multi-Source On-Demand Stream Resolution ---
 
     fun openChannel(channel: ChannelEntity, playlist: List<ChannelEntity> = uiState.value.channels) {
+        failoverJob?.cancel()
         val resolvedList = if (playlist.any { it.channelKey == channel.channelKey }) playlist else listOf(channel) + playlist
         _activePlayer.value = ActivePlayerState(
             channel = channel,
@@ -743,11 +789,13 @@ class LiveTvViewModel(
     }
 
     fun closePlayer() {
+        failoverJob?.cancel()
         currentEpgJob?.cancel()
         _activePlayer.value = null
     }
 
     fun retryCurrentChannel() {
+        failoverJob?.cancel()
         val current = _activePlayer.value?.channel ?: return
         resolveCurrentChannelStream(current)
     }
@@ -761,12 +809,41 @@ class LiveTvViewModel(
     }
 
     fun selectStream(stream: StremioStream) {
+        failoverJob?.cancel()
         _activePlayer.update { state ->
-            state?.copy(selectedStream = stream, resolutionError = null)
+            if (state == null) return@update null
+            val key = streamAttemptKey(stream)
+            val updatedFailed = state.failedStreamKeys - key
+            val updatedTried = updatedFailed + key
+            val idx = state.playableStreams.indexOfFirst { streamAttemptKey(it) == key }.takeIf { it >= 0 } ?: 0
+            state.copy(
+                selectedStream = stream,
+                resolutionError = null,
+                allStreamsExhaustedError = null,
+                isSwitchingStream = false,
+                failedStreamKeys = updatedFailed,
+                triedStreamKeys = updatedTried,
+                tryingSourceMessage = formatStreamTryingLabel(
+                    stream = stream,
+                    position = idx + 1,
+                    total = state.playableStreams.size.coerceAtLeast(1),
+                    afterFailure = false
+                )
+            )
         }
     }
 
     fun onStreamStartedSuccessfully(channelKey: String, stream: StremioStream) {
+        failoverJob?.cancel()
+        _activePlayer.update { state ->
+            if (state?.channel?.channelKey == channelKey) {
+                state.copy(
+                    isSwitchingStream = false,
+                    tryingSourceMessage = null,
+                    allStreamsExhaustedError = null
+                )
+            } else state
+        }
         viewModelScope.launch { channelRepository.rememberWorkingStream(channelKey, stream) }
     }
 
@@ -774,28 +851,137 @@ class LiveTvViewModel(
         viewModelScope.launch { channelRepository.updateDetectedQuality(channelKey, quality, resolution) }
     }
 
-    fun onStreamPlaybackFailed(channelKey: String, reason: String) {
-        viewModelScope.launch { channelRepository.recordPlayFailure(channelKey, reason) }
+    fun onStreamPlaybackFailed(channelKey: String, failedStream: StremioStream?, reason: String) {
+        val current = _activePlayer.value ?: return
+        if (current.channel.channelKey != channelKey) return
+
+        val activeStream = current.selectedStream
+        if (failedStream != null && activeStream != null &&
+            streamAttemptKey(failedStream) != streamAttemptKey(activeStream)
+        ) {
+            // Stale error from a stream the user already switched away from
+            return
+        }
+
+        val failedKey = (failedStream ?: activeStream)?.let { streamAttemptKey(it) }
+        val updatedFailed = if (failedKey != null) current.failedStreamKeys + failedKey else current.failedStreamKeys
+        val updatedTried = if (failedKey != null) current.triedStreamKeys + failedKey else current.triedStreamKeys
+        val failedIdx = failedKey?.let { fk ->
+            current.playableStreams.indexOfFirst { streamAttemptKey(it) == fk }.takeIf { it >= 0 }
+        }
+        val next = nextStreamAfterFailure(current.playableStreams, updatedTried, failedKey)
+
+        if (next != null) {
+            val nextIdx = current.playableStreams.indexOfFirst { streamAttemptKey(it) == streamAttemptKey(next) }
+                .takeIf { it >= 0 } ?: 0
+            val total = current.playableStreams.size
+            val statusMsg = formatStreamTryingLabel(
+                stream = next,
+                position = nextIdx + 1,
+                total = total,
+                afterFailure = true,
+                failedPosition = failedIdx?.plus(1)
+            )
+            _activePlayer.update { state ->
+                if (state?.channel?.channelKey == channelKey) {
+                    state.copy(
+                        failedStreamKeys = updatedFailed,
+                        triedStreamKeys = updatedTried,
+                        isSwitchingStream = true,
+                        tryingSourceMessage = statusMsg,
+                        allStreamsExhaustedError = null
+                    )
+                } else state
+            }
+            failoverJob?.cancel()
+            failoverJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(750)
+                _activePlayer.update { state ->
+                    if (state?.channel?.channelKey == channelKey) {
+                        state.copy(
+                            selectedStream = next,
+                            triedStreamKeys = state.triedStreamKeys + streamAttemptKey(next),
+                            isSwitchingStream = false,
+                            tryingSourceMessage = formatStreamTryingLabel(
+                                stream = next,
+                                position = nextIdx + 1,
+                                total = total,
+                                afterFailure = false
+                            ),
+                            allStreamsExhaustedError = null
+                        )
+                    } else state
+                }
+            }
+        } else {
+            val total = current.playableStreams.size
+            val exhaustedMsg = if (total > 1) {
+                "Tried all $total stream sources for ${current.channel.name}, but none are working. Last error: $reason"
+            } else {
+                reason
+            }
+            _activePlayer.update { state ->
+                if (state?.channel?.channelKey == channelKey) {
+                    state.copy(
+                        failedStreamKeys = updatedFailed,
+                        triedStreamKeys = updatedTried,
+                        isSwitchingStream = false,
+                        tryingSourceMessage = null,
+                        allStreamsExhaustedError = exhaustedMsg
+                    )
+                } else state
+            }
+            viewModelScope.launch { channelRepository.recordPlayFailure(channelKey, exhaustedMsg) }
+        }
     }
 
     private fun resolveCurrentChannelStream(channel: ChannelEntity) {
+        failoverJob?.cancel()
         viewModelScope.launch {
             _activePlayer.update { state ->
                 if (state?.channel?.channelKey == channel.channelKey) {
-                    state.copy(isResolving = true, resolutionError = null, selectedStream = null)
+                    state.copy(
+                        isResolving = true,
+                        resolutionError = null,
+                        selectedStream = null,
+                        triedStreamKeys = emptySet(),
+                        failedStreamKeys = emptySet(),
+                        isSwitchingStream = false,
+                        tryingSourceMessage = null,
+                        allStreamsExhaustedError = null
+                    )
                 } else state
             }
 
             when (val result = channelRepository.resolveStreams(channel)) {
                 is StreamResolutionResult.Ready -> {
+                    val preferred = result.preferredStream
+                    val preferredKey = streamAttemptKey(preferred)
+                    val preferredIdx = result.playableStreams.indexOfFirst { streamAttemptKey(it) == preferredKey }
+                        .takeIf { it >= 0 } ?: 0
+                    val tryingMsg = if (result.playableStreams.size > 1) {
+                        formatStreamTryingLabel(
+                            stream = preferred,
+                            position = preferredIdx + 1,
+                            total = result.playableStreams.size,
+                            afterFailure = false
+                        )
+                    } else {
+                        null
+                    }
                     _activePlayer.update { state ->
                         if (state?.channel?.channelKey == channel.channelKey) {
                             state.copy(
                                 isResolving = false,
                                 playableStreams = result.playableStreams,
                                 incompatibleStreams = result.incompatibleStreams,
-                                selectedStream = result.preferredStream,
-                                resolutionError = null
+                                selectedStream = preferred,
+                                resolutionError = null,
+                                triedStreamKeys = setOf(preferredKey),
+                                failedStreamKeys = emptySet(),
+                                isSwitchingStream = false,
+                                tryingSourceMessage = tryingMsg,
+                                allStreamsExhaustedError = null
                             )
                         } else state
                     }
@@ -808,7 +994,10 @@ class LiveTvViewModel(
                                 playableStreams = emptyList(),
                                 incompatibleStreams = result.incompatibleStreams,
                                 selectedStream = null,
-                                resolutionError = result.message
+                                resolutionError = result.message,
+                                isSwitchingStream = false,
+                                tryingSourceMessage = null,
+                                allStreamsExhaustedError = null
                             )
                         } else state
                     }
@@ -820,7 +1009,10 @@ class LiveTvViewModel(
                                 isResolving = false,
                                 playableStreams = emptyList(),
                                 selectedStream = null,
-                                resolutionError = result.message
+                                resolutionError = result.message,
+                                isSwitchingStream = false,
+                                tryingSourceMessage = null,
+                                allStreamsExhaustedError = null
                             )
                         } else state
                     }

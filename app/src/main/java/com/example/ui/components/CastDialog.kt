@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.ScreenShare
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Cast
@@ -24,7 +25,6 @@ import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.AlertDialog
@@ -299,7 +299,7 @@ fun CastDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 CastOptionRow(
-                    icon = Icons.Rounded.ScreenShare,
+                    icon = Icons.AutoMirrored.Rounded.ScreenShare,
                     title = "Screen Cast / Mirror",
                     subtitle = "Miracast, Smart View, Fire TV & wireless displays",
                     onClick = {

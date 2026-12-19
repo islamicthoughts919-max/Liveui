@@ -189,19 +189,31 @@ class ChannelRepository(
     }
 
     /**
-     * Deletes a bouquet completely.
-     * - Removes every channel_source row belonging to the bouquet.
+     * Deletes one bouquet completely, removing exclusive channels while keeping shared ones.
+     */
+    suspend fun deleteBouquet(bouquetKey: String): Int = deleteBouquets(listOf(bouquetKey))
+
+    /**
+     * Deletes multiple bouquets completely in a single pass.
+     * - Removes every channel_source row belonging to any selected bouquet.
      * - Deletes any channel that has NO remaining sources in any other bouquet.
-     * - Keeps multi-source channels that still belong to other bouquets (and updates their count/bouquetKey).
+     * - Keeps multi-source channels that still belong to remaining bouquets (and updates their count/bouquetKey).
      * Returns the count of exclusive channels deleted.
      */
-    suspend fun deleteBouquet(bouquetKey: String): Int = withContext(Dispatchers.IO) {
-        val linkedKeys = channelSourceDao.getSourcesForBouquet(bouquetKey)
-            .map { it.channelKey }
-        val primaryKeys = channelDao.getChannelKeysWithPrimaryBouquet(bouquetKey)
-        val affectedKeys = (linkedKeys + primaryKeys).distinct()
+    suspend fun deleteBouquets(bouquetKeys: List<String>): Int = withContext(Dispatchers.IO) {
+        val distinctKeys = bouquetKeys.distinct()
+        if (distinctKeys.isEmpty()) return@withContext 0
+        val deletedKeySet = distinctKeys.toSet()
 
-        channelSourceDao.deleteSourcesForBouquet(bouquetKey)
+        val affectedKeys = mutableSetOf<String>()
+        distinctKeys.chunked(400).forEach { batch ->
+            channelSourceDao.getSourcesForBouquets(batch).forEach { affectedKeys.add(it.channelKey) }
+            affectedKeys.addAll(channelDao.getChannelKeysWithPrimaryBouquets(batch))
+        }
+
+        distinctKeys.chunked(400).forEach { batch ->
+            channelSourceDao.deleteSourcesForBouquets(batch)
+        }
 
         val toDelete = mutableListOf<String>()
         for (chKey in affectedKeys) {
@@ -212,8 +224,11 @@ class ChannelRepository(
                 val distinctCount = remaining.map { "${it.addonId}|${it.originalId}" }.distinct().size.coerceAtLeast(1)
                 channelDao.updateSourceCount(chKey, distinctCount)
                 val ch = channelDao.getChannelByKey(chKey)
-                if (ch?.bouquetKey == bouquetKey) {
-                    channelDao.updateBouquetKey(chKey, remaining.firstOrNull { it.bouquetKey != null }?.bouquetKey)
+                if (ch?.bouquetKey in deletedKeySet) {
+                    channelDao.updateBouquetKey(
+                        chKey,
+                        remaining.firstOrNull { it.bouquetKey != null && it.bouquetKey !in deletedKeySet }?.bouquetKey
+                    )
                 }
             }
         }
@@ -221,7 +236,9 @@ class ChannelRepository(
         if (toDelete.isNotEmpty()) {
             deleteChannels(toDelete)
         }
-        bouquetDao.deleteBouquet(bouquetKey)
+        distinctKeys.chunked(400).forEach { batch ->
+            bouquetDao.deleteBouquets(batch)
+        }
         toDelete.size
     }
 
@@ -476,8 +493,9 @@ class ChannelRepository(
         }
 
         if (collected.isEmpty()) {
-            return@withContext if (lastErrorMsg != null) {
-                StreamResolutionResult.Error(lastErrorMsg!!)
+            val err = lastErrorMsg
+            return@withContext if (err != null) {
+                StreamResolutionResult.Error(err)
             } else {
                 StreamResolutionResult.NoPlayableStream(
                     message = "The connected add-on source(s) returned no streams for ${channel.name}."

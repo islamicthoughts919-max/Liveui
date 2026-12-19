@@ -69,6 +69,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ui.AppDestination
+import com.example.ui.theme.GlassChromeSurface
+import com.example.ui.theme.glassBorderBrush
+import com.example.ui.theme.glassFillBrush
 
 private data class NavItemSpec(
     val destination: AppDestination,
@@ -110,9 +113,14 @@ fun TvNavigationRail(
     Surface(
         modifier = modifier
             .width(210.dp)
-            .fillMaxHeight(),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp
+            .fillMaxHeight()
+            .border(
+                width = 0.75.dp,
+                brush = glassBorderBrush(topAlpha = 0.18f, accentAlpha = 0.10f),
+                shape = RoundedCornerShape(0.dp)
+            ),
+        color = GlassChromeSurface,
+        tonalElevation = 0.dp
     ) {
         Column(
             modifier = Modifier
@@ -207,8 +215,14 @@ private fun RailNavItem(
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .border(
-                width = if (focused) 2.dp else 0.dp,
-                color = if (focused) MaterialTheme.colorScheme.primary else Color.Transparent,
+                width = if (focused) 2.dp else if (selected) 1.dp else 0.dp,
+                brush = if (focused) {
+                    glassBorderBrush(accent = MaterialTheme.colorScheme.primary, topAlpha = 0.9f, accentAlpha = 0.9f)
+                } else if (selected) {
+                    glassBorderBrush(accent = MaterialTheme.colorScheme.primary, topAlpha = 0.30f, accentAlpha = 0.28f)
+                } else {
+                    glassBorderBrush(topAlpha = 0f, accentAlpha = 0f)
+                },
                 shape = RoundedCornerShape(12.dp)
             )
             .onFocusChanged { focused = it.isFocused }
@@ -255,12 +269,19 @@ fun MobileBottomNavBar(
     onSelect: (AppDestination) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    NavigationBar(
-        modifier = modifier.fillMaxWidth(),
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
-        windowInsets = WindowInsets(0, 0, 0, 0)
-    ) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(glassBorderBrush(topAlpha = 0.24f, accentAlpha = 0.14f))
+        )
+        NavigationBar(
+            modifier = Modifier.fillMaxWidth(),
+            containerColor = Color.Transparent,
+            tonalElevation = 0.dp,
+            windowInsets = WindowInsets(0, 0, 0, 0)
+        ) {
         MOBILE_BOTTOM_ITEMS.forEach { spec ->
             val selected = current == spec.destination
             NavigationBarItem(
@@ -290,6 +311,7 @@ fun MobileBottomNavBar(
             )
         }
     }
+    }
 }
 
 /**
@@ -305,7 +327,13 @@ fun MobileDrawerContent(
         modifier = Modifier
             .fillMaxHeight()
             .width(270.dp)
-            .background(MaterialTheme.colorScheme.surface)
+            .background(GlassChromeSurface)
+            .background(glassFillBrush(Color.White.copy(alpha = 0.08f), Color.Transparent))
+            .border(
+                width = 0.75.dp,
+                brush = glassBorderBrush(topAlpha = 0.22f, accentAlpha = 0.14f),
+                shape = RoundedCornerShape(0.dp)
+            )
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())

@@ -63,6 +63,8 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.db.ChannelEntity
 import com.example.ui.theme.LiveCrimson
+import com.example.ui.theme.glassBorderBrush
+import com.example.ui.theme.glassFillBrush
 
 /**
  * True when running on an Android TV / leanback device. Used to switch to zero-lag instant focus rings
@@ -76,18 +78,34 @@ val LocalIsTv = staticCompositionLocalOf { false }
 @Composable
 fun GlassPanel(
     modifier: Modifier = Modifier,
-    shape: RoundedCornerShape = RoundedCornerShape(18.dp),
-    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+    shape: RoundedCornerShape = RoundedCornerShape(20.dp),
+    borderColor: Color? = null,
     content: @Composable () -> Unit
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier.border(
+            width = 1.dp,
+            brush = if (borderColor != null) {
+                Brush.linearGradient(listOf(borderColor, borderColor.copy(alpha = 0.35f)))
+            } else {
+                glassBorderBrush(accent = MaterialTheme.colorScheme.primary)
+            },
+            shape = shape
+        ),
         shape = shape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
-        border = BorderStroke(1.dp, borderColor),
-        tonalElevation = 4.dp
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+        tonalElevation = 0.dp
     ) {
-        content()
+        Box(
+            modifier = Modifier.background(
+                glassFillBrush(
+                    topColor = Color.White.copy(alpha = 0.09f),
+                    bottomColor = Color.Transparent
+                )
+            )
+        ) {
+            content()
+        }
     }
 }
 
@@ -192,7 +210,8 @@ fun ChannelLogoBox(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(0.75.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center
     ) {
         if (!imageLoaded) {
@@ -241,17 +260,18 @@ fun ChannelCard(
         animationSpec = spring(stiffness = 450f, dampingRatio = 0.8f),
         label = "cardScale"
     )
-    val borderColor = when {
-        isSelected -> MaterialTheme.colorScheme.primary
-        isFocused -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-    }
     val borderWidth = if (isFocused || isSelected) 2.5.dp else 1.dp
+
+    val borderBrush = if (isFocused || isSelected) {
+        Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary))
+    } else {
+        glassBorderBrush(accent = MaterialTheme.colorScheme.primary, topAlpha = 0.24f, accentAlpha = 0.14f)
+    }
 
     Surface(
         modifier = modifier
             .let { if (!isTv) it.scale(scale) else it }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .onFocusChanged { isFocused = it.isFocused }
             .combinedClickable(
                 onClick = onClick,
@@ -259,17 +279,30 @@ fun ChannelCard(
                 onLongClick = onLongClick,
                 onLongClickLabel = "Channel options"
             )
+            .border(borderWidth, borderBrush, RoundedCornerShape(18.dp))
             .testTag("channel_card_${channel.originalId}"),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = when {
-            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-            isFocused -> MaterialTheme.colorScheme.surfaceContainerHighest
-            else -> MaterialTheme.colorScheme.surfaceContainer
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            isFocused -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.88f)
+            else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.62f)
         },
-        border = BorderStroke(borderWidth, borderColor),
-        tonalElevation = if (isTv) 0.dp else if (isFocused || isSelected) 4.dp else 1.dp
+        tonalElevation = 0.dp
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (isTv) {
+                        Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                    } else {
+                        glassFillBrush(
+                            topColor = Color.White.copy(alpha = 0.07f),
+                            bottomColor = Color.Transparent
+                        )
+                    }
+                )
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -557,15 +590,24 @@ fun DimensionTile(
     Surface(
         modifier = modifier
             .let { if (!isTv) it.scale(scale) else it }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = if (isFocused) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            if (isFocused) 2.5.dp else 1.dp,
-            if (isFocused) accentColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-        )
+            .clickable(onClick = onClick)
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                brush = if (isFocused) {
+                    Brush.linearGradient(listOf(accentColor, accentColor))
+                } else {
+                    glassBorderBrush(accent = accentColor, topAlpha = 0.24f, accentAlpha = 0.16f)
+                },
+                shape = RoundedCornerShape(18.dp)
+            ),
+        shape = RoundedCornerShape(18.dp),
+        color = if (isFocused) {
+            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.88f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.60f)
+        }
     ) {
         Row(
             modifier = Modifier
