@@ -17,16 +17,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -47,16 +52,22 @@ import coil.Coil
 import com.example.R
 import com.example.data.prefs.AspectRatioMode
 import com.example.data.prefs.UserPreferences
+import com.example.ui.BroadcastScanState
 
 @OptIn(ExperimentalLayoutApi::class, coil.annotation.ExperimentalCoilApi::class)
 @Composable
 fun SettingsScreen(
     preferences: UserPreferences,
     addonCount: Int,
+    bouquetCount: Int,
     channelCount: Int,
     reviewCount: Int,
+    scanState: BroadcastScanState,
     onManageAddons: () -> Unit,
+    onOpenBouquets: () -> Unit,
     onRefreshAll: () -> Unit,
+    onRunBroadcastScan: () -> Unit,
+    onConsolidateDuplicates: () -> Unit,
     onOpenReviewCenter: () -> Unit,
     onDefaultQualityChange: (String) -> Unit,
     onAspectRatioChange: (AspectRatioMode) -> Unit,
@@ -65,6 +76,7 @@ fun SettingsScreen(
     onIncludeUnknownChange: (Boolean) -> Unit,
     onAutoEnrichChange: (Boolean) -> Unit,
     onConfirmMediumChange: (Boolean) -> Unit,
+    onClearRecent: () -> Unit,
     onCacheCleared: () -> Unit,
     onResetAllData: () -> Unit,
     modifier: Modifier = Modifier
@@ -88,10 +100,42 @@ fun SettingsScreen(
                     onClick = onManageAddons
                 )
                 SettingsActionRow(
+                    title = "Browse bouquets",
+                    subtitle = "$bouquetCount source bouquet(s) discovered from manifests",
+                    icon = Icons.Rounded.Layers,
+                    onClick = onOpenBouquets
+                )
+                SettingsActionRow(
                     title = "Refresh channel catalogue",
                     subtitle = "Preserves favourites & confirmed classifications",
                     icon = Icons.Rounded.Refresh,
                     onClick = onRefreshAll
+                )
+                val scanSubtitle = when (scanState) {
+                    is BroadcastScanState.Scanning -> scanState.status
+                    is BroadcastScanState.Completed -> "Last scan: ${scanState.result.matchedCount}/${scanState.result.scannedCount} mapped (${scanState.result.indianMatchedCount} Indian)"
+                    BroadcastScanState.Idle -> "Scan all channels (India #1 priority) & assign country, language, category"
+                }
+                SettingsActionRow(
+                    title = "Official broadcast mapping engine",
+                    subtitle = scanSubtitle,
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = onRunBroadcastScan
+                )
+                if (scanState is BroadcastScanState.Scanning) {
+                    val frac = if (scanState.total > 0) scanState.done.toFloat() / scanState.total.toFloat() else 0f
+                    LinearProgressIndicator(
+                        progress = { frac.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+                SettingsActionRow(
+                    title = "Combine duplicate channels",
+                    subtitle = "Merge channels sharing the same name across multiple sources into 1",
+                    icon = Icons.Rounded.MergeType,
+                    onClick = onConsolidateDuplicates
                 )
                 SettingsActionRow(
                     title = "Manual channel classification",
@@ -137,7 +181,7 @@ fun SettingsScreen(
                 ) {
                     Text("Default video quality preference", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Auto", "UHD / 4K", "Full HD / 1080p", "HD / 720p", "SD").forEach { q ->
+                        listOf("Auto", "UHD / 4K", "FHD", "HD", "SD").forEach { q ->
                             FilterChip(
                                 selected = preferences.defaultQualityPreference == q,
                                 onClick = { onDefaultQualityChange(q) },
@@ -177,6 +221,12 @@ fun SettingsScreen(
             SettingsSectionTitle("Storage & Privacy")
             Spacer(Modifier.height(8.dp))
             SettingsCard {
+                SettingsActionRow(
+                    title = "Clear recently watched",
+                    subtitle = "Removes your local watch history strip from Home",
+                    icon = Icons.Rounded.History,
+                    onClick = onClearRecent
+                )
                 SettingsActionRow(
                     title = "Clear image cache",
                     subtitle = "Clears cached channel logos from memory and disk",

@@ -14,7 +14,9 @@ class AppContainer(application: Application) {
     val addonRepository = AddonRepository(
         apiClient = apiClient,
         addonDao = database.addonDao(),
+        bouquetDao = database.bouquetDao(),
         channelDao = database.channelDao(),
+        channelSourceDao = database.channelSourceDao(),
         programmeDao = database.programmeDao(),
         duplicateDao = database.duplicateDao()
     )
@@ -22,6 +24,7 @@ class AppContainer(application: Application) {
         apiClient = apiClient,
         addonDao = database.addonDao(),
         channelDao = database.channelDao(),
+        channelSourceDao = database.channelSourceDao(),
         programmeDao = database.programmeDao(),
         duplicateDao = database.duplicateDao()
     )

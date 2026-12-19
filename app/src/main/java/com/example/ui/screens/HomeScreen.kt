@@ -64,6 +64,8 @@ fun HomeScreen(
     onFilterLanguage: (String) -> Unit,
     onFilterGenre: (String) -> Unit,
     onFilterQuality: (String) -> Unit,
+    onClearRecent: () -> Unit,
+    onOpenBouquet: (String, String) -> Unit,
     onAddAddon: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -99,6 +101,25 @@ fun HomeScreen(
             }
         }
 
+        // No. 1 Priority: India Live TV spotlight shelf
+        if (state.indianChannels.isNotEmpty()) {
+            item(key = "india_priority_shelf") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionHeader(
+                        title = "India Live TV",
+                        count = state.indianChannels.size,
+                        actionLabel = "Browse India",
+                        onAction = { onFilterCountry("India") }
+                    )
+                    ChannelHorizontalShelf(
+                        channels = state.indianChannels.take(16),
+                        onPlayChannel = { ch -> onPlayChannel(ch, state.indianChannels) },
+                        onToggleFavourite = onToggleFavourite
+                    )
+                }
+            }
+        }
+
         // Review Required banner (only shown when channels actually need confirmation)
         if (state.reviewRequiredChannels.isNotEmpty()) {
             item(key = "review_banner") {
@@ -111,13 +132,44 @@ fun HomeScreen(
             }
         }
 
-        // Recently Watched
+        // Bouquets quick preview (links to full numbered BOUQUETS browser)
+        if (state.bouquets.isNotEmpty()) {
+            item(key = "bouquets_preview") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionHeader(
+                        title = "Bouquets",
+                        count = state.bouquets.size,
+                        actionLabel = "See all (${state.bouquets.size})",
+                        onAction = { onNavigate(AppDestination.BOUQUETS) }
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(state.bouquets.take(10), key = { "b_${it.bouquetKey}" }) { b ->
+                            DimensionTile(
+                                title = b.displayName,
+                                subtitle = "${b.channelCount} channels",
+                                icon = Icons.Rounded.Public,
+                                accentColor = if (b.isIndiaPriority) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                onClick = { onOpenBouquet(b.bouquetKey, b.displayName) },
+                                modifier = Modifier.width(260.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recently Watched with Clear Recent button
         if (state.recentlyWatched.isNotEmpty()) {
             item(key = "recently_watched") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SectionHeader(
                         title = "Recently Watched",
-                        count = state.recentlyWatched.size
+                        count = state.recentlyWatched.size,
+                        actionLabel = "Clear Recent",
+                        onAction = onClearRecent
                     )
                     ChannelHorizontalShelf(
                         channels = state.recentlyWatched,

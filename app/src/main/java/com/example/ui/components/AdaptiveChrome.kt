@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RateReview
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RateReview
@@ -77,6 +79,7 @@ private data class NavItemSpec(
 
 private val ALL_NAV_ITEMS = listOf(
     NavItemSpec(AppDestination.HOME, Icons.Rounded.Home, Icons.Outlined.Home),
+    NavItemSpec(AppDestination.BOUQUETS, Icons.Rounded.Layers, Icons.Outlined.Layers),
     NavItemSpec(AppDestination.LIVE_TV, Icons.Rounded.LiveTv, Icons.Outlined.LiveTv),
     NavItemSpec(AppDestination.COUNTRIES, Icons.Rounded.Public, Icons.Outlined.Public),
     NavItemSpec(AppDestination.LANGUAGES, Icons.Rounded.Language, Icons.Outlined.Language),

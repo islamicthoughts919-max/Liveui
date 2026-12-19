@@ -1,11 +1,16 @@
 package com.example.data.repo
 
+import com.example.data.classification.BroadcastMappingEngine
 import com.example.data.classification.ClassificationEngine
 import com.example.data.classification.ClassificationStatus
 import com.example.data.db.AddonDao
 import com.example.data.db.AddonEntity
+import com.example.data.db.BouquetDao
+import com.example.data.db.BouquetEntity
 import com.example.data.db.ChannelDao
 import com.example.data.db.ChannelEntity
+import com.example.data.db.ChannelSourceDao
+import com.example.data.db.ChannelSourceEntity
 import com.example.data.db.DuplicateDao
 import com.example.data.db.ProgrammeDao
 import com.example.data.db.ProgrammeEntity
@@ -29,6 +34,8 @@ import java.util.Locale
 data class AddonImportSummary(
     val addon: AddonEntity,
     val discoveredChannels: Int,
+    val bouquetCount: Int,
+    val consolidatedCount: Int,
     val newlyAddedCount: Int,
     val updatedCount: Int,
     val removedCandidateCount: Int,
@@ -36,14 +43,25 @@ data class AddonImportSummary(
     val warnings: List<String>
 )
 
+private data class DiscoveredBouquetItem(
+    val bouquetKey: String,
+    val bouquetDisplayName: String,
+    val catalog: StremioCatalogDef,
+    val genreOption: String?,
+    val meta: StremioMetaItem
+)
+
 class AddonRepository(
     private val apiClient: StremioApiClient,
     private val addonDao: AddonDao,
+    private val bouquetDao: BouquetDao,
     private val channelDao: ChannelDao,
+    private val channelSourceDao: ChannelSourceDao,
     private val programmeDao: ProgrammeDao,
     private val duplicateDao: DuplicateDao
 ) {
     val addons: Flow<List<AddonEntity>> = addonDao.observeAllAddons()
+    val bouquets: Flow<List<BouquetEntity>> = bouquetDao.observeAllBouquets()
 
     suspend fun validateManifest(rawUrl: String): Result<ManifestCompatibilityReport> {
         return apiClient.fetchAndValidateManifest(rawUrl)
@@ -65,36 +83,110 @@ class AddonRepository(
         val addonId = computeAddonKey(manifest.id, report.manifestUrl)
         val existingAddon = addonDao.getAddonById(addonId) ?: addonDao.getAddonByUrl(report.manifestUrl)
         val resolvedAddonId = existingAddon?.addonId ?: addonId
+        val addonDisplayName = customName?.takeIf { it.isNotBlank() } ?: existingAddon?.displayName ?: manifest.name
 
-        onProgress("Discovering Live TV catalogs…")
-        val collectedItems = linkedMapOf<String, StremioMetaItem>()
+        onProgress("Discovering Live TV bouquets…")
         val warnings = report.warnings.toMutableList()
         val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
+        val bouquetEntities = mutableListOf<BouquetEntity>()
+        val discoveredEntries = mutableListOf<DiscoveredBouquetItem>()
+        val uniqueMetaById = linkedMapOf<String, StremioMetaItem>()
+        var bouquetIndex = 0
+        val semaphore = Semaphore(4)
+
         for (catalog in report.liveTvCatalogs) {
-            onProgress("Loading catalog: ${catalog.name}")
             if (catalog.hasRequiredExtraWithoutOptions) {
                 warnings.add("Skipped catalog '${catalog.name}' because it requires an unsupported input parameter.")
                 continue
             }
-            val catalogItems = fetchFullCatalog(
-                baseUrl = report.baseUrl,
-                catalog = catalog,
-                dateIso = if (catalog.supportsDate) todayIso else null
-            ).getOrElse { err ->
-                warnings.add("Catalog '${catalog.name}' could not be read: ${err.message}")
-                emptyList()
-            }
 
-            for (item in catalogItems) {
-                if (item.type.lowercase(Locale.ROOT) !in StremioCatalogDef.LIVE_TV_TYPES) continue
-                val key = "${item.type.lowercase(Locale.ROOT)}::${item.id}"
-                collectedItems.putIfAbsent(key, item)
+            val genreOptions = catalog.genreOptions
+            if (genreOptions.isNotEmpty()) {
+                // Treat every declared genre option as its own bouquet (like "Clown IPTV (tv) · India   26")
+                onProgress("Scanning ${genreOptions.size} bouquets in ${catalog.name}…")
+                val results = coroutineScope {
+                    genreOptions.mapIndexed { idx, genreOpt ->
+                        async {
+                            semaphore.withPermit {
+                                val res = apiClient.fetchCatalogPage(
+                                    baseUrl = report.baseUrl,
+                                    catalog = catalog,
+                                    genre = genreOpt,
+                                    dateIso = if (catalog.supportsDate) todayIso else null
+                                )
+                                Triple(idx, genreOpt, res)
+                            }
+                        }
+                    }.awaitAll()
+                }
+                for ((_, genreOpt, res) in results.sortedBy { it.first }) {
+                    val items = res.getOrNull().orEmpty()
+                        .filter { it.type.lowercase(Locale.ROOT) in StremioCatalogDef.LIVE_TV_TYPES }
+                    if (items.isEmpty()) continue
+                    val bKey = "$resolvedAddonId::${catalog.type.lowercase()}::${catalog.id}::$genreOpt"
+                    val isIndia = genreOpt.contains("india", ignoreCase = true)
+                    val display = "$addonDisplayName (${catalog.type}) · $genreOpt"
+                    bouquetEntities.add(
+                        BouquetEntity(
+                            bouquetKey = bKey,
+                            addonId = resolvedAddonId,
+                            addonName = addonDisplayName,
+                            contentType = catalog.type,
+                            catalogId = catalog.id,
+                            catalogName = catalog.name,
+                            genreOption = genreOpt,
+                            displayName = display,
+                            channelCount = items.size,
+                            isIndiaPriority = isIndia,
+                            orderIndex = bouquetIndex++
+                        )
+                    )
+                    items.forEach { item ->
+                        discoveredEntries.add(DiscoveredBouquetItem(bKey, display, catalog, genreOpt, item))
+                        uniqueMetaById.putIfAbsent("${item.type.lowercase()}::${item.id}", item)
+                    }
+                }
+            } else {
+                onProgress("Loading bouquet: ${catalog.name}")
+                val items = fetchFullCatalog(
+                    baseUrl = report.baseUrl,
+                    catalog = catalog,
+                    dateIso = if (catalog.supportsDate) todayIso else null
+                ).getOrElse { err ->
+                    warnings.add("Catalog '${catalog.name}' could not be read: ${err.message}")
+                    emptyList()
+                }.filter { it.type.lowercase(Locale.ROOT) in StremioCatalogDef.LIVE_TV_TYPES }
+
+                if (items.isNotEmpty()) {
+                    val bKey = "$resolvedAddonId::${catalog.type.lowercase()}::${catalog.id}"
+                    val isIndia = catalog.name.contains("india", ignoreCase = true) ||
+                        catalog.id.contains("india", ignoreCase = true)
+                    val display = "$addonDisplayName (${catalog.type}) · ${catalog.name}"
+                    bouquetEntities.add(
+                        BouquetEntity(
+                            bouquetKey = bKey,
+                            addonId = resolvedAddonId,
+                            addonName = addonDisplayName,
+                            contentType = catalog.type,
+                            catalogId = catalog.id,
+                            catalogName = catalog.name,
+                            genreOption = null,
+                            displayName = display,
+                            channelCount = items.size,
+                            isIndiaPriority = isIndia,
+                            orderIndex = bouquetIndex++
+                        )
+                    )
+                    items.forEach { item ->
+                        discoveredEntries.add(DiscoveredBouquetItem(bKey, display, catalog, null, item))
+                        uniqueMetaById.putIfAbsent("${item.type.lowercase()}::${item.id}", item)
+                    }
+                }
             }
         }
 
-        if (collectedItems.isEmpty() && existingAddon != null) {
-            // Preserve previously imported catalog if refresh returned empty/failed!
+        if (uniqueMetaById.isEmpty() && existingAddon != null) {
             val failedAddon = existingAddon.copy(
                 lastSyncStatus = "Sync warning",
                 lastError = "No channels returned during refresh. Previously imported channels were preserved."
@@ -105,20 +197,18 @@ class AddonRepository(
             )
         }
 
-        // Bounded concurrent metadata enrichment for items lacking metadata when meta resource is supported
-        val enrichedItems = if (enrichMeta && manifest.hasMetaResource && collectedItems.isNotEmpty()) {
-            onProgress("Enriching channel metadata (${collectedItems.size} found)…")
+        // Bounded meta enrichment for items missing metadata
+        val enrichedByKey = if (enrichMeta && manifest.hasMetaResource && uniqueMetaById.isNotEmpty()) {
+            onProgress("Enriching channel metadata (${uniqueMetaById.size} unique)…")
             enrichItemsBounded(
                 baseUrl = report.baseUrl,
                 manifestSupportsMeta = { type, id -> manifest.supportsMetaFor(type, id) },
-                items = collectedItems.values.toList()
-            )
+                items = uniqueMetaById.values.toList()
+            ).associateBy { "${it.type.lowercase()}::${it.id}" }
         } else {
-            collectedItems.values.toList()
+            uniqueMetaById
         }
 
-        // Merge with existing channels for this add-on, preserving favourites, watch history,
-        // last working stream, and ALL user-confirmed classifications!
         val existingByKey = channelDao.getChannelsForAddon(resolvedAddonId).associateBy { it.channelKey }
         val now = System.currentTimeMillis()
         var newlyAdded = 0
@@ -126,16 +216,25 @@ class AddonRepository(
         var reviewRequired = 0
         val seenKeys = mutableSetOf<String>()
         val programmeEntities = mutableListOf<ProgrammeEntity>()
+        val sourceEntities = mutableListOf<ChannelSourceEntity>()
 
-        val entitiesToUpsert = enrichedItems.map { meta ->
+        // Track first bouquet key per unique item id
+        val firstBouquetByMetaKey = mutableMapOf<String, String>()
+        discoveredEntries.forEach { entry ->
+            val mk = "${entry.meta.type.lowercase()}::${entry.meta.id}"
+            firstBouquetByMetaKey.putIfAbsent(mk, entry.bouquetKey)
+        }
+
+        val entitiesToUpsert = enrichedByKey.values.map { meta ->
             val channelKey = ChannelEntity.buildKey(resolvedAddonId, meta.type, meta.id)
             seenKeys.add(channelKey)
             val existing = existingByKey[channelKey]
             val classified = ClassificationEngine.classify(meta)
+            val normalizedName = BroadcastMappingEngine.normalizeBaseChannelName(meta.name)
+            val curated = BroadcastMappingEngine.matchCurated(meta.name)
 
             if (existing == null) newlyAdded++ else updated++
 
-            // Preserve user-confirmed values unconditionally
             val preserveUser = existing?.userConfirmed == true
             val effectiveStatus = when {
                 preserveUser -> existing!!.classificationStatus
@@ -150,7 +249,6 @@ class AddonRepository(
                 reviewRequired++
             }
 
-            // Collect real EPG programmes only if startTime & endTime exist
             meta.programmes.forEach { prog ->
                 val start = prog.startTimeMs ?: return@forEach
                 val end = prog.endTimeMs ?: return@forEach
@@ -167,20 +265,26 @@ class AddonRepository(
                 )
             }
 
+            val metaKey = "${meta.type.lowercase()}::${meta.id}"
             ChannelEntity(
                 channelKey = channelKey,
                 addonId = resolvedAddonId,
-                originalId = meta.id, // preserved verbatim
-                contentType = meta.type, // preserved verbatim
+                originalId = meta.id,
+                contentType = meta.type,
                 name = meta.name,
+                normalizedName = normalizedName,
+                officialName = curated?.officialName ?: existing?.officialName,
+                mappingSource = curated?.source ?: existing?.mappingSource,
                 logoUrl = meta.bestLogoUrl ?: existing?.logoUrl,
                 description = meta.description ?: existing?.description,
                 sourceCatalogId = meta.sourceCatalogId ?: existing?.sourceCatalogId,
                 sourceCatalogName = meta.sourceCatalogName ?: existing?.sourceCatalogName,
+                bouquetKey = firstBouquetByMetaKey[metaKey] ?: existing?.bouquetKey,
+                sourceCount = existing?.sourceCount ?: 1,
                 rawCountry = meta.country,
                 rawCountryCode = meta.countryCode,
                 rawLanguage = meta.languages.joinToString(", ").ifBlank { meta.language },
-                genresCsv = meta.genres.joinToString("|"),
+                genresCsv = classified.genres.joinToString("|"),
                 autoCountry = classified.country,
                 suggestedCountriesCsv = classified.suggestedCountries.joinToString("|"),
                 countryConfidence = classified.countryConfidence.name,
@@ -196,13 +300,11 @@ class AddonRepository(
                 classificationStatus = effectiveStatus,
                 evidence = classified.evidence,
                 uncertaintyReason = classified.uncertaintyReason,
-                // Preserved user overrides:
                 userConfirmed = existing?.userConfirmed ?: false,
                 userCountry = existing?.userCountry,
                 userLanguage = existing?.userLanguage,
                 userQuality = existing?.userQuality,
                 userGenresCsv = existing?.userGenresCsv,
-                // Preserved library state:
                 isFavourite = existing?.isFavourite ?: false,
                 lastWatchedAtMs = existing?.lastWatchedAtMs,
                 watchCount = existing?.watchCount ?: 0,
@@ -210,28 +312,57 @@ class AddonRepository(
                 lastWorkingStreamLabel = existing?.lastWorkingStreamLabel,
                 lastWorkingStreamUrl = existing?.lastWorkingStreamUrl,
                 lastPlayFailureReason = existing?.lastPlayFailureReason,
-                mergedIntoKey = existing?.mergedIntoKey,
+                mergedIntoKey = null, // Re-evaluated during consolidation below
                 missingFromLatestSync = false,
                 importedAtMs = existing?.importedAtMs ?: now,
                 updatedAtMs = now
             )
         }
 
-        // Flag channels missing from latest sync instead of silently deleting them!
+        // Record every bouquet-level source link
+        discoveredEntries.forEach { entry ->
+            val channelKey = ChannelEntity.buildKey(resolvedAddonId, entry.meta.type, entry.meta.id)
+            val sourceKey = "$channelKey::${entry.bouquetKey}"
+            sourceEntities.add(
+                ChannelSourceEntity(
+                    sourceKey = sourceKey,
+                    channelKey = channelKey,
+                    addonId = resolvedAddonId,
+                    addonName = addonDisplayName,
+                    bouquetKey = entry.bouquetKey,
+                    bouquetName = entry.bouquetDisplayName,
+                    originalId = entry.meta.id,
+                    contentType = entry.meta.type,
+                    rawName = entry.meta.name,
+                    qualityTag = ClassificationEngine.parseQualityFromChannelName(entry.meta.name)
+                )
+            )
+        }
+
         val missingEntities = existingByKey.values
             .filter { it.channelKey !in seenKeys && it.mergedIntoKey == null }
             .map { it.copy(missingFromLatestSync = true, updatedAtMs = now) }
 
-        onProgress("Saving catalogue locally…")
+        onProgress("Saving bouquets & consolidating sources…")
+        bouquetDao.deleteBouquetsForAddon(resolvedAddonId)
+        if (bouquetEntities.isNotEmpty()) {
+            bouquetDao.upsertBouquets(bouquetEntities)
+        }
         if (entitiesToUpsert.isNotEmpty()) {
             channelDao.upsertChannels(entitiesToUpsert)
         }
         if (missingEntities.isNotEmpty()) {
             channelDao.upsertChannels(missingEntities)
         }
+        if (sourceEntities.isNotEmpty()) {
+            channelSourceDao.upsertSources(sourceEntities)
+        }
         if (programmeEntities.isNotEmpty()) {
             programmeDao.upsertProgrammes(programmeEntities)
         }
+
+        // Automatically combine duplicate channel names across ALL sources into 1 channel!
+        val consolidatedCount = consolidateAllChannelsInternal()
 
         val addonEntity = AddonEntity(
             addonId = resolvedAddonId,
@@ -249,7 +380,7 @@ class AddonRepository(
             supportsEpg = report.supportsEpg || programmeEntities.isNotEmpty(),
             resourcesJson = report.supportedResourceNames.joinToString(", "),
             typesJson = manifest.liveTvTypes.joinToString(", "),
-            catalogsCount = report.liveTvCatalogs.size,
+            catalogsCount = bouquetEntities.size.coerceAtLeast(report.liveTvCatalogs.size),
             channelCount = entitiesToUpsert.size,
             lastSyncTimeMs = now,
             lastSyncStatus = if (warnings.isEmpty()) "Synced" else "Synced with notices",
@@ -262,6 +393,8 @@ class AddonRepository(
             AddonImportSummary(
                 addon = addonEntity,
                 discoveredChannels = entitiesToUpsert.size,
+                bouquetCount = bouquetEntities.size,
+                consolidatedCount = consolidatedCount,
                 newlyAddedCount = newlyAdded,
                 updatedCount = updated,
                 removedCandidateCount = missingEntities.size,
@@ -269,6 +402,62 @@ class AddonRepository(
                 warnings = warnings
             )
         )
+    }
+
+    /**
+     * Combines multiple channel records sharing the exact same normalized base name
+     * into 1 single visible channel while reassigning ALL linked sources to it.
+     * Prioritizes user-confirmed, favourited, higher-quality, and Indian entries as primary.
+     */
+    suspend fun consolidateAllChannelsInternal(): Int = withContext(Dispatchers.IO) {
+        val visible = channelDao.getVisibleChannels()
+        val grouped = visible
+            .filter { it.normalizedName.length >= 2 }
+            .groupBy { it.normalizedName }
+
+        var mergedTotal = 0
+        for ((_, group) in grouped) {
+            if (group.size < 2) {
+                val single = group.first()
+                val sources = channelSourceDao.getSourcesForChannel(single.channelKey)
+                val distinctCount = sources.map { "${it.addonId}|${it.originalId}" }.distinct().size.coerceAtLeast(1)
+                if (single.sourceCount != distinctCount) {
+                    channelDao.updateSourceCount(single.channelKey, distinctCount)
+                }
+                continue
+            }
+
+            // Pick best primary record (keep user confirmation, favourite, logo, India priority, highest quality)
+            val sorted = group.sortedWith(
+                compareByDescending<ChannelEntity> { it.userConfirmed }
+                    .thenByDescending { it.isFavourite }
+                    .thenByDescending { it.isIndianChannel }
+                    .thenByDescending { !it.logoUrl.isNullOrBlank() }
+                    .thenByDescending {
+                        when (it.effectiveQuality) {
+                            "UHD / 4K" -> 4
+                            "FHD" -> 3
+                            "HD" -> 2
+                            "SD" -> 1
+                            else -> 0
+                        }
+                    }
+                    .thenByDescending { it.watchCount }
+                    .thenBy { it.importedAtMs }
+            )
+
+            val primary = sorted.first()
+            for (secondary in sorted.drop(1)) {
+                channelSourceDao.reassignSources(secondary.channelKey, primary.channelKey)
+                channelDao.mergeChannel(secondary.channelKey, primary.channelKey)
+                mergedTotal++
+            }
+
+            val allSources = channelSourceDao.getSourcesForChannel(primary.channelKey)
+            val count = allSources.map { "${it.addonId}|${it.originalId}" }.distinct().size.coerceAtLeast(1)
+            channelDao.updateSourceCount(primary.channelKey, count)
+        }
+        mergedTotal
     }
 
     suspend fun refreshAddon(
@@ -280,13 +469,7 @@ class AddonRepository(
         val reportResult = apiClient.fetchAndValidateManifest(addon.manifestUrl)
         if (reportResult.isFailure) {
             val errorMsg = reportResult.exceptionOrNull()?.message ?: "Unable to reach add-on."
-            // Preserve existing imported channels and record the failure cleanly!
-            addonDao.upsertAddon(
-                addon.copy(
-                    lastSyncStatus = "Offline",
-                    lastError = errorMsg
-                )
-            )
+            addonDao.upsertAddon(addon.copy(lastSyncStatus = "Offline", lastError = errorMsg))
             return@withContext Result.failure(reportResult.exceptionOrNull()!!)
         }
         importAddon(
@@ -298,6 +481,8 @@ class AddonRepository(
     }
 
     suspend fun removeAddon(addonId: String) = withContext(Dispatchers.IO) {
+        channelSourceDao.deleteSourcesForAddon(addonId)
+        bouquetDao.deleteBouquetsForAddon(addonId)
         channelDao.deleteChannelsForAddon(addonId)
         addonDao.deleteAddon(addonId)
     }
@@ -305,6 +490,8 @@ class AddonRepository(
     suspend fun resetAllData() = withContext(Dispatchers.IO) {
         programmeDao.deleteAll()
         duplicateDao.deleteAll()
+        channelSourceDao.deleteAllSources()
+        bouquetDao.deleteAllBouquets()
         channelDao.deleteAllChannels()
         addonDao.deleteAllAddons()
     }
@@ -316,18 +503,8 @@ class AddonRepository(
     ): Result<List<StremioMetaItem>> {
         val all = linkedMapOf<String, StremioMetaItem>()
         var skip = 0
-        val maxPages = 10 // Safety bound against infinite pagination loops
+        val maxPages = 15
         var page = 0
-
-        // If catalog declares genre options and has a required genre extra, iterate options
-        val genreExtra = catalog.extra.firstOrNull { it.name.equals("genre", true) && it.isRequired && it.options.isNotEmpty() }
-        if (genreExtra != null) {
-            for (genreOption in genreExtra.options.take(20)) {
-                val res = apiClient.fetchCatalogPage(baseUrl, catalog, genre = genreOption, dateIso = dateIso)
-                res.getOrNull()?.forEach { all.putIfAbsent("${it.type}::${it.id}", it) }
-            }
-            return Result.success(all.values.toList())
-        }
 
         while (page < maxPages) {
             val result = apiClient.fetchCatalogPage(
@@ -358,17 +535,15 @@ class AddonRepository(
         items: List<StremioMetaItem>
     ): List<StremioMetaItem> = coroutineScope {
         val semaphore = Semaphore(4)
-        // Limit upfront auto-enrichment to 60 channels lacking country/language/logo metadata
-        // so large 1000-channel catalogs remain fast; remaining channels fetch meta on demand!
         val candidateIds = items
             .filter { manifestSupportsMeta(it.type, it.id) }
             .filter { it.country.isNullOrBlank() || it.language.isNullOrBlank() || it.bestLogoUrl == null }
-            .take(60)
-            .map { "${it.type}::${it.id}" }
+            .take(80)
+            .map { "${it.type.lowercase()}::${it.id}" }
             .toSet()
 
         items.map { item ->
-            val key = "${item.type}::${item.id}"
+            val key = "${item.type.lowercase()}::${item.id}"
             if (key !in candidateIds) {
                 async { item }
             } else {

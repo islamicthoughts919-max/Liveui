@@ -36,6 +36,28 @@ data class AddonEntity(
         get() = customName?.takeIf { it.isNotBlank() } ?: name
 }
 
+/**
+ * Represents a bouquet (catalog or genre slice declared in an add-on manifest),
+ * displayed in the numbered Bouquets browser: "01 Addon (tv) · India   26"
+ */
+@Entity(
+    tableName = "bouquets",
+    indices = [Index(value = ["addonId"])]
+)
+data class BouquetEntity(
+    @PrimaryKey val bouquetKey: String,
+    val addonId: String,
+    val addonName: String,
+    val contentType: String,
+    val catalogId: String,
+    val catalogName: String,
+    val genreOption: String? = null,
+    val displayName: String,
+    val channelCount: Int = 0,
+    val isIndiaPriority: Boolean = false,
+    val orderIndex: Int = 0
+)
+
 @Entity(
     tableName = "channels",
     indices = [
@@ -44,7 +66,8 @@ data class AddonEntity(
         Index(value = ["isFavourite"]),
         Index(value = ["classificationStatus"]),
         Index(value = ["lastWatchedAtMs"]),
-        Index(value = ["name"])
+        Index(value = ["name"]),
+        Index(value = ["normalizedName"])
     ]
 )
 data class ChannelEntity(
@@ -54,10 +77,15 @@ data class ChannelEntity(
     val originalId: String,
     val contentType: String,
     val name: String,
+    val normalizedName: String = "",
+    val officialName: String? = null,
+    val mappingSource: String? = null,
     val logoUrl: String? = null,
     val description: String? = null,
     val sourceCatalogId: String? = null,
     val sourceCatalogName: String? = null,
+    val bouquetKey: String? = null,
+    val sourceCount: Int = 1,
 
     // Raw metadata from add-on
     val rawCountry: String? = null,
@@ -65,7 +93,7 @@ data class ChannelEntity(
     val rawLanguage: String? = null,
     val genresCsv: String = "",
 
-    // Auto-classified values (HIGH confidence only) & suggestions
+    // Auto-classified values & suggestions
     val autoCountry: String? = null,
     val suggestedCountriesCsv: String = "",
     val countryConfidence: String = "LOW",
@@ -85,7 +113,7 @@ data class ChannelEntity(
     val evidence: String = "",
     val uncertaintyReason: String? = null,
 
-    // User-confirmed overrides (preserved across refreshes!)
+    // User-confirmed overrides (preserved across refreshes & broadcast scans!)
     val userConfirmed: Boolean = false,
     val userCountry: String? = null,
     val userLanguage: String? = null,
@@ -107,7 +135,7 @@ data class ChannelEntity(
     val importedAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
-    /** Effective country: user confirmation always wins, otherwise high-confidence auto value only. */
+    /** Effective country: user confirmation always wins, otherwise mapped/auto value. */
     val effectiveCountry: String?
         get() = when {
             userConfirmed -> userCountry?.takeIf { it.isNotBlank() }
@@ -121,10 +149,10 @@ data class ChannelEntity(
             else -> autoLanguage?.takeIf { it.isNotBlank() }
         }
 
-    /** Effective quality distinguishes detected playback resolution, user confirmation, and advertised metadata. */
+    /** Effective quality: user confirmation > detected playback resolution > explicit name/metadata quality (null if none!). */
     val effectiveQuality: String?
         get() = when {
-            userConfirmed && !userQuality.isNullOrBlank() -> userQuality
+            userConfirmed -> userQuality?.takeIf { it.isNotBlank() }
             !detectedQuality.isNullOrBlank() -> detectedQuality
             !advertisedQuality.isNullOrBlank() -> advertisedQuality
             else -> null
@@ -148,12 +176,42 @@ data class ChannelEntity(
     val needsReview: Boolean
         get() = !userConfirmed && classificationStatus == ClassificationStatus.REVIEW_REQUIRED.name
 
+    val isIndianChannel: Boolean
+        get() = effectiveCountry?.equals("India", ignoreCase = true) == true ||
+            rawCountryCode?.equals("IN", ignoreCase = true) == true ||
+            rawCountryCode?.equals("IND", ignoreCase = true) == true
+
     companion object {
         fun buildKey(addonId: String, type: String, originalId: String): String {
             return "$addonId::${type.lowercase()}::$originalId"
         }
     }
 }
+
+/**
+ * Links one logical consolidated channel to every add-on/bouquet source that provides it.
+ * Enables seamless multi-source stream switching inside the built-in player.
+ */
+@Entity(
+    tableName = "channel_sources",
+    indices = [
+        Index(value = ["channelKey"]),
+        Index(value = ["addonId"]),
+        Index(value = ["bouquetKey"])
+    ]
+)
+data class ChannelSourceEntity(
+    @PrimaryKey val sourceKey: String,
+    val channelKey: String,
+    val addonId: String,
+    val addonName: String,
+    val bouquetKey: String? = null,
+    val bouquetName: String? = null,
+    val originalId: String,
+    val contentType: String,
+    val rawName: String,
+    val qualityTag: String? = null
+)
 
 @Entity(
     tableName = "programmes",

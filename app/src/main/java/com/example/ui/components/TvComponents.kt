@@ -131,22 +131,23 @@ fun MetadataPill(
 @Composable
 fun QualityBadge(quality: String, modifier: Modifier = Modifier) {
     val isUltra = quality.contains("4K") || quality.contains("UHD")
-    val isHd = quality.contains("1080") || quality.contains("720") || quality.equals("HD", true)
+    val isFhd = quality.equals("FHD", true) || quality.contains("1080")
+    val isHd = quality.equals("HD", true) || quality.contains("720")
     val bg = when {
         isUltra -> MaterialTheme.colorScheme.tertiaryContainer
-        isHd -> MaterialTheme.colorScheme.primaryContainer
+        isFhd || isHd -> MaterialTheme.colorScheme.primaryContainer
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val fg = when {
         isUltra -> MaterialTheme.colorScheme.tertiary
-        isHd -> MaterialTheme.colorScheme.primary
+        isFhd || isHd -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val short = when {
         isUltra -> "4K"
-        quality.contains("1080") -> "FHD"
-        quality.contains("720") -> "HD"
-        quality == "SD" -> "SD"
+        isFhd -> "FHD"
+        isHd -> "HD"
+        quality.equals("SD", true) -> "SD"
         else -> quality
     }
     MetadataPill(text = short, containerColor = bg, contentColor = fg, modifier = modifier)
@@ -312,7 +313,17 @@ fun ChannelCard(
                     }
                 }
 
-                // Bottom-right quality pill (only if actually known!)
+                // Bottom-left multi-source badge (shown when duplicate sources are combined!)
+                if (channel.sourceCount > 1) {
+                    MetadataPill(
+                        text = "${channel.sourceCount} srcs",
+                        containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.82f),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.BottomStart)
+                    )
+                }
+
+                // Bottom-right quality pill (ONLY shown if actually known from name/metadata/detected!)
                 channel.effectiveQuality?.let { q ->
                     QualityBadge(
                         quality = q,

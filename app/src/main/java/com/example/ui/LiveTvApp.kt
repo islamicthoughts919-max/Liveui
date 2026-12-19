@@ -51,12 +51,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.db.ChannelEntity
 import com.example.ui.components.GlassPanel
 import com.example.ui.components.MobileBottomNavBar
 import com.example.ui.components.MobileDrawerContent
 import com.example.ui.components.TvNavigationRail
 import com.example.ui.screens.AddonConnectionForm
 import com.example.ui.screens.AddonsScreen
+import com.example.ui.screens.BouquetsScreen
+import com.example.ui.screens.ChannelClassificationDialog
 import com.example.ui.screens.DimensionKind
 import com.example.ui.screens.DimensionsScreen
 import com.example.ui.screens.HomeScreen
@@ -82,10 +85,12 @@ fun LiveTvApp(
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val refreshingAddonId by viewModel.refreshingAddonId.collectAsStateWithLifecycle()
     val showAddAddonDialog by viewModel.showAddAddonDialog.collectAsStateWithLifecycle()
+    val broadcastScanState by viewModel.broadcastScanState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var currentDestination by rememberSaveable { mutableStateOf(AppDestination.HOME) }
+    var editingChannelFromPlayer by remember { mutableStateOf<ChannelEntity?>(null) }
     val context = LocalContext.current
     val isTvDevice = remember(context) {
         val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
@@ -128,8 +133,19 @@ fun LiveTvApp(
             onResolutionDetected = { key, q, res -> viewModel.onResolutionDetected(key, q, res) },
             onStreamStartedSuccessfully = { key, stream -> viewModel.onStreamStartedSuccessfully(key, stream) },
             onStreamFailed = { key, reason -> viewModel.onStreamPlaybackFailed(key, reason) },
+            onEditClassification = { editingChannelFromPlayer = it },
             onClose = { viewModel.closePlayer() }
         )
+        editingChannelFromPlayer?.let { ch ->
+            ChannelClassificationDialog(
+                channel = ch,
+                onDismiss = { editingChannelFromPlayer = null },
+                onSave = { c, l, q, g ->
+                    viewModel.confirmClassification(ch.channelKey, c, l, q, g)
+                    editingChannelFromPlayer = null
+                }
+            )
+        }
         return
     }
 
@@ -205,15 +221,41 @@ fun LiveTvApp(
                             }
                             currentDestination = AppDestination.LIVE_TV
                         },
+                        onClearRecent = { viewModel.clearRecentlyWatched() },
+                        onOpenBouquet = { key, label ->
+                            viewModel.updateFilters {
+                                ChannelFilterState(
+                                    bouquetKey = key,
+                                    bouquetLabel = label,
+                                    includeUnknown = state.preferences.includeUnknownInFilters
+                                )
+                            }
+                            currentDestination = AppDestination.LIVE_TV
+                        },
                         onAddAddon = { currentDestination = AppDestination.ADDONS }
                     )
 
+                    AppDestination.BOUQUETS -> BouquetsScreen(
+                        bouquets = state.bouquets,
+                        selectedBouquetKey = filters.bouquetKey,
+                        onSelectBouquet = { bouquet ->
+                            viewModel.updateFilters {
+                                ChannelFilterState(
+                                    bouquetKey = bouquet.bouquetKey,
+                                    bouquetLabel = bouquet.displayName,
+                                    includeUnknown = state.preferences.includeUnknownInFilters
+                                )
+                            }
+                            currentDestination = AppDestination.LIVE_TV
+                        }
+                    )
+
                     AppDestination.LIVE_TV -> {
-                        val filtered = remember(state.channels, filters, searchQuery) {
-                            viewModel.filterChannels(state.channels, filters, searchQuery)
+                        val filtered = remember(state.channels, filters, searchQuery, state.bouquetChannelKeys) {
+                            viewModel.filterChannels(state.channels, filters, searchQuery, state.bouquetChannelKeys)
                         }
                         LiveTvScreen(
-                            title = "All Channels",
+                            title = filters.bouquetLabel ?: "All Channels",
                             state = state,
                             channels = filtered,
                             filters = filters,
@@ -269,8 +311,8 @@ fun LiveTvApp(
                     )
 
                     AppDestination.FAVOURITES -> {
-                        val filtered = remember(state.favourites, filters, searchQuery) {
-                            viewModel.filterChannels(state.favourites, filters, searchQuery)
+                        val filtered = remember(state.favourites, filters, searchQuery, state.bouquetChannelKeys) {
+                            viewModel.filterChannels(state.favourites, filters, searchQuery, state.bouquetChannelKeys)
                         }
                         LiveTvScreen(
                             title = "Favourites",
@@ -290,8 +332,8 @@ fun LiveTvApp(
                     }
 
                     AppDestination.SEARCH -> {
-                        val filtered = remember(state.channels, filters, searchQuery) {
-                            viewModel.filterChannels(state.channels, filters, searchQuery)
+                        val filtered = remember(state.channels, filters, searchQuery, state.bouquetChannelKeys) {
+                            viewModel.filterChannels(state.channels, filters, searchQuery, state.bouquetChannelKeys)
                         }
                         LiveTvScreen(
                             title = "Search Results",
@@ -310,6 +352,9 @@ fun LiveTvApp(
                     AppDestination.REVIEW -> ReviewCenterScreen(
                         reviewChannels = state.reviewRequiredChannels,
                         duplicateCandidates = state.duplicateCandidates,
+                        scanState = broadcastScanState,
+                        onRunBroadcastScan = { viewModel.runBroadcastMappingScan() },
+                        onConsolidateDuplicates = { viewModel.consolidateChannelsNow() },
                         onConfirm = { key, c, l, q, g -> viewModel.confirmClassification(key, c, l, q, g) },
                         onBulkConfirm = { viewModel.bulkConfirmChannels(it) },
                         onLeaveUnclassified = { viewModel.leaveUnclassified(it) },
@@ -333,10 +378,15 @@ fun LiveTvApp(
                     AppDestination.SETTINGS -> SettingsScreen(
                         preferences = state.preferences,
                         addonCount = state.addons.size,
+                        bouquetCount = state.bouquets.size,
                         channelCount = state.channels.size,
                         reviewCount = state.reviewRequiredChannels.size,
+                        scanState = broadcastScanState,
                         onManageAddons = { currentDestination = AppDestination.ADDONS },
+                        onOpenBouquets = { currentDestination = AppDestination.BOUQUETS },
                         onRefreshAll = { viewModel.refreshAllAddons() },
+                        onRunBroadcastScan = { viewModel.runBroadcastMappingScan() },
+                        onConsolidateDuplicates = { viewModel.consolidateChannelsNow() },
                         onOpenReviewCenter = { currentDestination = AppDestination.REVIEW },
                         onDefaultQualityChange = { viewModel.setDefaultQuality(it) },
                         onAspectRatioChange = { viewModel.setAspectRatio(it) },
@@ -345,6 +395,7 @@ fun LiveTvApp(
                         onIncludeUnknownChange = { viewModel.setIncludeUnknownInFilters(it) },
                         onAutoEnrichChange = { viewModel.setAutoEnrichMetadata(it) },
                         onConfirmMediumChange = { viewModel.setConfirmMediumConfidence(it) },
+                        onClearRecent = { viewModel.clearRecentlyWatched() },
                         onCacheCleared = {
                             scope.launch { snackbarHostState.showSnackbar("Image cache cleared.") }
                         },

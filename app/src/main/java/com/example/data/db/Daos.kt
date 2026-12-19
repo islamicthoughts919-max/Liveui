@@ -32,9 +32,30 @@ interface AddonDao {
 }
 
 @Dao
+interface BouquetDao {
+    @Query("SELECT * FROM bouquets ORDER BY isIndiaPriority DESC, orderIndex ASC, displayName COLLATE NOCASE ASC")
+    fun observeAllBouquets(): Flow<List<BouquetEntity>>
+
+    @Query("SELECT * FROM bouquets WHERE addonId = :addonId ORDER BY orderIndex ASC")
+    suspend fun getBouquetsForAddon(addonId: String): List<BouquetEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBouquets(bouquets: List<BouquetEntity>)
+
+    @Query("DELETE FROM bouquets WHERE addonId = :addonId")
+    suspend fun deleteBouquetsForAddon(addonId: String)
+
+    @Query("DELETE FROM bouquets")
+    suspend fun deleteAllBouquets()
+}
+
+@Dao
 interface ChannelDao {
     @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL ORDER BY name COLLATE NOCASE ASC")
     fun observeVisibleChannels(): Flow<List<ChannelEntity>>
+
+    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL")
+    suspend fun getVisibleChannels(): List<ChannelEntity>
 
     @Query("SELECT * FROM channels WHERE addonId = :addonId")
     suspend fun getChannelsForAddon(addonId: String): List<ChannelEntity>
@@ -59,6 +80,9 @@ interface ChannelDao {
 
     @Query("UPDATE channels SET lastWatchedAtMs = :timestampMs, watchCount = watchCount + 1, lastPlayFailureReason = NULL WHERE channelKey = :key")
     suspend fun recordWatched(key: String, timestampMs: Long)
+
+    @Query("UPDATE channels SET lastWatchedAtMs = NULL, watchCount = 0")
+    suspend fun clearAllRecentlyWatched()
 
     @Query("UPDATE channels SET lastWorkingStreamIndex = :index, lastWorkingStreamLabel = :label, lastWorkingStreamUrl = :url, lastPlayFailureReason = NULL WHERE channelKey = :key")
     suspend fun rememberWorkingStream(key: String, index: Int, label: String, url: String)
@@ -102,6 +126,9 @@ interface ChannelDao {
     @Query("UPDATE channels SET mergedIntoKey = :targetKey WHERE channelKey = :secondaryKey")
     suspend fun mergeChannel(secondaryKey: String, targetKey: String)
 
+    @Query("UPDATE channels SET sourceCount = :count WHERE channelKey = :channelKey")
+    suspend fun updateSourceCount(channelKey: String, count: Int)
+
     @Query("UPDATE channels SET missingFromLatestSync = 0 WHERE channelKey IN (:keys)")
     suspend fun keepRemovedChannels(keys: List<String>)
 
@@ -113,6 +140,30 @@ interface ChannelDao {
 
     @Query("DELETE FROM channels")
     suspend fun deleteAllChannels()
+}
+
+@Dao
+interface ChannelSourceDao {
+    @Query("SELECT * FROM channel_sources WHERE channelKey = :channelKey ORDER BY qualityTag DESC, addonName ASC")
+    suspend fun getSourcesForChannel(channelKey: String): List<ChannelSourceEntity>
+
+    @Query("SELECT * FROM channel_sources WHERE bouquetKey = :bouquetKey")
+    suspend fun getSourcesForBouquet(bouquetKey: String): List<ChannelSourceEntity>
+
+    @Query("SELECT * FROM channel_sources")
+    fun observeAllSources(): Flow<List<ChannelSourceEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSources(sources: List<ChannelSourceEntity>)
+
+    @Query("UPDATE channel_sources SET channelKey = :targetKey WHERE channelKey = :oldKey")
+    suspend fun reassignSources(oldKey: String, targetKey: String)
+
+    @Query("DELETE FROM channel_sources WHERE addonId = :addonId")
+    suspend fun deleteSourcesForAddon(addonId: String)
+
+    @Query("DELETE FROM channel_sources")
+    suspend fun deleteAllSources()
 }
 
 @Dao

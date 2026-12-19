@@ -10,11 +10,11 @@ enum class ConfidenceLevel(val scoreThreshold: Int, val label: String) {
 }
 
 enum class ClassificationStatus {
-    AUTO_HIGH,        // High-confidence metadata, assigned automatically (editable)
-    REVIEW_REQUIRED,  // Medium or Low confidence, awaiting user decision
-    USER_CONFIRMED,   // Explicitly confirmed or edited by user (never overwritten on refresh)
-    USER_UNCLASSIFIED,// Explicitly left unclassified by user
-    USER_SKIPPED      // Temporarily skipped (still reachable under All Channels)
+    AUTO_HIGH,
+    REVIEW_REQUIRED,
+    USER_CONFIRMED,
+    USER_UNCLASSIFIED,
+    USER_SKIPPED
 }
 
 data class ChannelClassificationResult(
@@ -39,14 +39,14 @@ data class ChannelClassificationResult(
 )
 
 /**
- * Conservative, evidence-based channel classifier.
+ * Exact, evidence-based channel classifier.
  *
- * Principles enforced:
- * - Country and language are ALWAYS classified independently.
- * - Never assumes country solely from channel name, logo, or language.
- * - Never labels a channel HD just because it looks premium.
- * - High confidence requires explicit, unambiguous metadata or reliable ISO codes.
- * - Uncertain/conflicting metadata is routed to REVIEW_REQUIRED rather than silently assigned.
+ * Quality rules (per user specification):
+ * - 2160 / 4K / UHD -> "UHD / 4K"
+ * - 1080 / 1080p / 1080i / FHD / Full HD -> "FHD"
+ * - 720 / 720p / HD -> "HD"
+ * - Under 720 (576 / 540 / 480 / 360 / 240) or SD -> "SD"
+ * - No quality token in name or explicit metadata -> null (leave unassigned for manual edit!)
  */
 object ClassificationEngine {
 
@@ -61,19 +61,21 @@ object ClassificationEngine {
     )
 
     val KNOWN_LANGUAGES = listOf(
-        "English", "Hindi", "Telugu", "Tamil", "Malayalam", "Kannada", "Bengali",
-        "Urdu", "Arabic", "French", "Spanish", "German", "Italian", "Portuguese",
-        "Dutch", "Turkish", "Japanese", "Korean", "Punjabi", "Marathi", "Gujarati",
+        "Hindi", "Telugu", "Tamil", "Malayalam", "Kannada", "Bengali",
+        "Marathi", "Gujarati", "Punjabi", "Odia", "Bhojpuri", "Assamese",
+        "Urdu", "English", "Arabic", "French", "Spanish", "German",
+        "Italian", "Portuguese", "Dutch", "Turkish", "Japanese", "Korean",
         "Sinhala", "Malay", "International"
     )
 
     val QUALITY_CATEGORIES = listOf(
-        "UHD / 4K", "Full HD / 1080p", "HD / 720p", "SD"
+        "UHD / 4K", "FHD", "HD", "SD"
     )
 
     val GENRE_CATEGORIES = listOf(
         "News", "Sports", "Entertainment", "Movies", "Music", "Kids",
-        "Documentary", "Religious", "General entertainment", "Regional", "International"
+        "Documentary", "Religious", "Lifestyle", "Business", "General entertainment",
+        "Regional", "International"
     )
 
     private val COUNTRY_CODE_MAP = mapOf(
@@ -171,6 +173,9 @@ object ClassificationEngine {
         "pa" to "Punjabi", "pan" to "Punjabi",
         "mr" to "Marathi", "mar" to "Marathi",
         "gu" to "Gujarati", "guj" to "Gujarati",
+        "or" to "Odia", "ori" to "Odia", "ory" to "Odia",
+        "as" to "Assamese", "asm" to "Assamese",
+        "bho" to "Bhojpuri",
         "si" to "Sinhala", "sin" to "Sinhala",
         "ms" to "Malay", "msa" to "Malay", "may" to "Malay",
         "mul" to "International"
@@ -200,67 +205,86 @@ object ClassificationEngine {
         "science" to "Documentary",
         "nature" to "Documentary",
         "history" to "Documentary",
+        "education" to "Documentary",
         "religious" to "Religious",
         "religion" to "Religious",
         "devotional" to "Religious",
         "spiritual" to "Religious",
+        "business" to "Business",
+        "finance" to "Business",
+        "lifestyle" to "Lifestyle",
+        "cooking" to "Lifestyle",
+        "travel" to "Lifestyle",
         "general" to "General entertainment",
         "general entertainment" to "General entertainment",
-        "lifestyle" to "Entertainment",
         "regional" to "Regional",
         "international" to "International"
     )
+
+    fun resolveCountryCode(code: String?): String? {
+        if (code.isNullOrBlank()) return null
+        return COUNTRY_CODE_MAP[code.trim().uppercase(Locale.ROOT)]
+    }
+
+    fun resolveLanguageCode(code: String?): String? {
+        if (code.isNullOrBlank()) return null
+        val lower = code.trim().lowercase(Locale.ROOT)
+        return LANGUAGE_CODE_MAP[lower]
+            ?: KNOWN_LANGUAGES.firstOrNull { it.equals(code.trim(), ignoreCase = true) }
+    }
+
+    fun normalizeGenre(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        return GENRE_NORMALIZATION[trimmed.lowercase(Locale.ROOT)]
+    }
 
     fun classify(meta: StremioMetaItem): ChannelClassificationResult {
         val evidenceParts = mutableListOf<String>()
         val uncertaintyParts = mutableListOf<String>()
 
-        // --- 1. COUNTRY (Strictly independent from language!) ---
-        val countryEval = evaluateCountry(meta)
+        // 1. Official broadcast mapping check (Indian channels #1 priority!)
+        val curatedMatch = BroadcastMappingEngine.matchCurated(meta.name)
+
+        // 2. Country (independent from language)
+        val countryEval = evaluateCountry(meta, curatedMatch)
         evidenceParts.addAll(countryEval.evidence)
         if (countryEval.confidence != ConfidenceLevel.HIGH) {
             countryEval.reason?.let { uncertaintyParts.add(it) }
         }
 
-        // --- 2. LANGUAGE (Strictly independent from country!) ---
-        val languageEval = evaluateLanguage(meta)
+        // 3. Language (independent from country)
+        val languageEval = evaluateLanguage(meta, curatedMatch)
         evidenceParts.addAll(languageEval.evidence)
         if (languageEval.confidence != ConfidenceLevel.HIGH) {
             languageEval.reason?.let { uncertaintyParts.add(it) }
         }
 
-        // --- 3. VIDEO QUALITY (Evidence-based only; never assume HD) ---
+        // 4. Quality — STRICTLY from explicit metadata OR explicit resolution/HD/SD written in the name!
+        //    If no quality is written in the name or metadata, leave null (unassigned).
         val qualityEval = evaluateQuality(meta)
         evidenceParts.addAll(qualityEval.evidence)
-        if (qualityEval.confidence == ConfidenceLevel.MEDIUM) {
-            qualityEval.reason?.let { uncertaintyParts.add(it) }
-        }
 
-        // --- 4. GENRES (Only from reliable metadata) ---
-        val genres = normalizeGenres(meta)
+        // 5. Genres (explicit metadata + curated official broadcast category)
+        val genres = buildList {
+            addAll(normalizeGenres(meta))
+            curatedMatch?.category?.let { add(it) }
+        }.distinct()
         if (genres.isNotEmpty()) {
-            evidenceParts.add("Metadata genres: ${genres.joinToString(", ")}")
+            evidenceParts.add("Category: ${genres.joinToString(", ")}")
         }
 
-        // Overall status is conservative:
-        // Country and Language must BOTH be high confidence (or explicitly unambiguous) to skip review;
-        // if quality is ambiguous (e.g., name says HD without source metadata), still flag for review.
         val needsReview = countryEval.confidence != ConfidenceLevel.HIGH ||
-            languageEval.confidence != ConfidenceLevel.HIGH ||
-            qualityEval.confidence == ConfidenceLevel.MEDIUM
+            languageEval.confidence != ConfidenceLevel.HIGH
 
         val overallScore = (countryEval.score * 0.45 + languageEval.score * 0.40 + qualityEval.score * 0.15).toInt()
         val overallConfidence = when {
             !needsReview -> ConfidenceLevel.HIGH
-            countryEval.score >= 45 || languageEval.score >= 45 || qualityEval.score >= 45 -> ConfidenceLevel.MEDIUM
+            countryEval.score >= 45 || languageEval.score >= 45 -> ConfidenceLevel.MEDIUM
             else -> ConfidenceLevel.LOW
         }
 
-        val status = if (needsReview) {
-            ClassificationStatus.REVIEW_REQUIRED
-        } else {
-            ClassificationStatus.AUTO_HIGH
-        }
+        val status = if (needsReview) ClassificationStatus.REVIEW_REQUIRED else ClassificationStatus.AUTO_HIGH
 
         return ChannelClassificationResult(
             country = if (countryEval.confidence == ConfidenceLevel.HIGH) countryEval.value else null,
@@ -271,7 +295,7 @@ object ClassificationEngine {
             suggestedLanguages = languageEval.suggestions,
             languageConfidence = languageEval.confidence,
             languageScore = languageEval.score,
-            advertisedQuality = if (qualityEval.confidence == ConfidenceLevel.HIGH) qualityEval.value else null,
+            advertisedQuality = qualityEval.value,
             suggestedQualities = qualityEval.suggestions,
             qualityConfidence = qualityEval.confidence,
             qualityScore = qualityEval.score,
@@ -279,11 +303,11 @@ object ClassificationEngine {
             overallConfidence = overallConfidence,
             overallScore = overallScore,
             status = status,
-            evidence = evidenceParts.ifEmpty { listOf("No explicit origin, language, or quality metadata provided by add-on.") }
+            evidence = evidenceParts.ifEmpty { listOf("No explicit origin, language, or quality metadata provided.") }
                 .joinToString(" • "),
             uncertaintyReason = if (needsReview) {
                 uncertaintyParts.ifEmpty {
-                    listOf("The add-on provides limited metadata and the channel name does not establish its origin or language.")
+                    listOf("Run the Broadcast Mapper or edit manually to confirm country and language.")
                 }.joinToString(" ")
             } else {
                 null
@@ -300,77 +324,37 @@ object ClassificationEngine {
         val reason: String? = null
     )
 
-    private fun evaluateCountry(meta: StremioMetaItem): FieldEval {
-        val codeResolved = meta.countryCode?.trim()?.uppercase(Locale.ROOT)?.let { COUNTRY_CODE_MAP[it] }
+    private fun evaluateCountry(meta: StremioMetaItem, curated: BroadcastMatch?): FieldEval {
+        val codeResolved = resolveCountryCode(meta.countryCode)
         val fieldResolved = meta.country?.trim()?.let { raw ->
             COUNTRY_NAME_ALIASES[raw.lowercase(Locale.ROOT)]
                 ?: COUNTRY_CODE_MAP[raw.uppercase(Locale.ROOT)]
                 ?: raw.takeIf { it.length in 3..32 && !it.contains(',') }
         }
 
-        // Case 1: Both explicit code and explicit field agree -> HIGH
         if (codeResolved != null && fieldResolved != null) {
             return if (codeResolved.equals(fieldResolved, ignoreCase = true)) {
-                FieldEval(
-                    value = codeResolved,
-                    suggestions = listOf(codeResolved),
-                    confidence = ConfidenceLevel.HIGH,
-                    score = 98,
-                    evidence = listOf("Explicit country metadata: $codeResolved (${meta.countryCode})")
-                )
+                FieldEval(codeResolved, listOf(codeResolved), ConfidenceLevel.HIGH, 98, listOf("Country metadata: $codeResolved"))
             } else {
                 FieldEval(
-                    value = null,
-                    suggestions = listOf(codeResolved, fieldResolved).distinct(),
-                    confidence = ConfidenceLevel.MEDIUM,
-                    score = 50,
-                    evidence = listOf("Conflicting country metadata: code=${meta.countryCode}, field=${meta.country}"),
-                    reason = "Country code (${meta.countryCode}) and country field (${meta.country}) conflict."
+                    null, listOf(codeResolved, fieldResolved).distinct(), ConfidenceLevel.MEDIUM, 50,
+                    listOf("Conflicting country metadata: code=${meta.countryCode}, field=${meta.country}"),
+                    "Country code and country field disagree."
                 )
             }
         }
-
-        // Case 2: Explicit ISO country code -> HIGH
         if (codeResolved != null) {
-            return FieldEval(
-                value = codeResolved,
-                suggestions = listOf(codeResolved),
-                confidence = ConfidenceLevel.HIGH,
-                score = 95,
-                evidence = listOf("Explicit ISO country code: ${meta.countryCode} -> $codeResolved")
-            )
+            return FieldEval(codeResolved, listOf(codeResolved), ConfidenceLevel.HIGH, 95, listOf("ISO country code: ${meta.countryCode} -> $codeResolved"))
         }
-
-        // Case 3: Explicit unambiguous country metadata field -> HIGH
         if (fieldResolved != null) {
+            return FieldEval(fieldResolved, listOf(fieldResolved), ConfidenceLevel.HIGH, 90, listOf("Explicit country field: $fieldResolved"))
+        }
+        if (curated != null) {
             return FieldEval(
-                value = fieldResolved,
-                suggestions = listOf(fieldResolved),
-                confidence = ConfidenceLevel.HIGH,
-                score = 90,
-                evidence = listOf("Explicit country field: $fieldResolved")
+                curated.country, listOf(curated.country), ConfidenceLevel.HIGH, 96,
+                listOf("Matched official broadcast '${curated.officialName}' (${curated.country})")
             )
         }
-
-        // Case 4: Multiple comma-separated countries in metadata -> MEDIUM (ask user)
-        if (!meta.country.isNullOrBlank() && meta.country.contains(',')) {
-            val parts = meta.country.split(',').mapNotNull { p ->
-                val cleaned = p.trim()
-                COUNTRY_NAME_ALIASES[cleaned.lowercase(Locale.ROOT)] ?: COUNTRY_CODE_MAP[cleaned.uppercase(Locale.ROOT)] ?: cleaned.takeIf { it.isNotEmpty() }
-            }.distinct()
-            if (parts.isNotEmpty()) {
-                return FieldEval(
-                    value = null,
-                    suggestions = parts,
-                    confidence = ConfidenceLevel.MEDIUM,
-                    score = 55,
-                    evidence = listOf("Multiple countries listed in metadata: ${parts.joinToString(" / ")}"),
-                    reason = "More than one country is listed in the add-on metadata."
-                )
-            }
-        }
-
-        // Case 5: Check catalog name / group hints conservatively -> MEDIUM only (never auto-assign from catalog name!)
         val catalogHint = listOfNotNull(meta.sourceCatalogName, meta.rawExtraHints["region"], meta.rawExtraHints["group"])
             .joinToString(" ")
         val hintedCountries = KNOWN_COUNTRIES.filter { c ->
@@ -378,140 +362,98 @@ object ClassificationEngine {
         }
         if (hintedCountries.isNotEmpty()) {
             return FieldEval(
-                value = null,
-                suggestions = hintedCountries.distinct(),
-                confidence = ConfidenceLevel.MEDIUM,
-                score = 50,
-                evidence = listOf("Catalog/group hint mentions: ${hintedCountries.joinToString(" / ")}"),
-                reason = "Only the catalog or group label mentions a country; explicit channel origin metadata is missing."
+                null, hintedCountries.distinct(), ConfidenceLevel.MEDIUM, 50,
+                listOf("Bouquet/catalog hint: ${hintedCountries.joinToString(" / ")}"),
+                "Country appears only in the bouquet/catalog name."
             )
         }
-
-        // Case 6: Never guess country from channel name, logo, or language -> LOW
-        return FieldEval(
-            value = null,
-            suggestions = emptyList(),
-            confidence = ConfidenceLevel.LOW,
-            score = 10,
-            evidence = emptyList(),
-            reason = "Country metadata is not supplied by the add-on."
-        )
+        return FieldEval(null, emptyList(), ConfidenceLevel.LOW, 10, emptyList(), "Country metadata not supplied.")
     }
 
-    private fun evaluateLanguage(meta: StremioMetaItem): FieldEval {
+    private fun evaluateLanguage(meta: StremioMetaItem, curated: BroadcastMatch?): FieldEval {
         val rawLangs = meta.languages.ifEmpty { listOfNotNull(meta.language) }
         val normalized = rawLangs.mapNotNull { raw ->
             val clean = raw.trim()
             if (clean.isEmpty()) return@mapNotNull null
-            val lower = clean.lowercase(Locale.ROOT)
-            LANGUAGE_CODE_MAP[lower]
-                ?: KNOWN_LANGUAGES.firstOrNull { it.equals(clean, ignoreCase = true) }
+            resolveLanguageCode(clean)
                 ?: clean.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
         }.distinct()
 
         return when {
             normalized.size == 1 -> {
                 val lang = normalized.first()
-                FieldEval(
-                    value = lang,
-                    suggestions = listOf(lang),
-                    confidence = ConfidenceLevel.HIGH,
-                    score = 92,
-                    evidence = listOf("Explicit language metadata: $lang")
-                )
+                FieldEval(lang, listOf(lang), ConfidenceLevel.HIGH, 92, listOf("Language metadata: $lang"))
             }
             normalized.size > 1 -> FieldEval(
-                value = null,
-                suggestions = normalized,
-                confidence = ConfidenceLevel.MEDIUM,
-                score = 55,
-                evidence = listOf("Multiple languages listed: ${normalized.joinToString(" / ")}"),
-                reason = "More than one broadcast language is listed in metadata."
+                null, normalized, ConfidenceLevel.MEDIUM, 55,
+                listOf("Multiple languages: ${normalized.joinToString(" / ")}"),
+                "More than one language is listed in metadata."
             )
-            else -> {
-                // Weak check only in explicit description or catalog name -> MEDIUM at best
-                val hintText = listOfNotNull(meta.sourceCatalogName, meta.rawExtraHints["group"]).joinToString(" ")
-                val hinted = KNOWN_LANGUAGES.filter { lang ->
-                    lang != "International" && Regex("\\b${Regex.escape(lang)}\\b", RegexOption.IGNORE_CASE).containsMatchIn(hintText)
-                }
-                if (hinted.isNotEmpty()) {
-                    FieldEval(
-                        value = null,
-                        suggestions = hinted.distinct(),
-                        confidence = ConfidenceLevel.MEDIUM,
-                        score = 48,
-                        evidence = listOf("Catalog hint mentions language: ${hinted.joinToString(" / ")}"),
-                        reason = "Language is inferred only from the catalog label, not explicit channel metadata."
-                    )
-                } else {
-                    FieldEval(
-                        value = null,
-                        suggestions = emptyList(),
-                        confidence = ConfidenceLevel.LOW,
-                        score = 10,
-                        evidence = emptyList(),
-                        reason = "Language metadata is not supplied by the add-on."
-                    )
-                }
-            }
+            curated?.language != null -> FieldEval(
+                curated.language, listOf(curated.language), ConfidenceLevel.HIGH, 94,
+                listOf("Official broadcast language: ${curated.language}")
+            )
+            else -> FieldEval(null, emptyList(), ConfidenceLevel.LOW, 10, emptyList(), "Language metadata not supplied.")
         }
     }
 
     private fun evaluateQuality(meta: StremioMetaItem): FieldEval {
-        // Explicit quality/resolution metadata field -> HIGH
-        val explicit = parseQualityToken(meta.quality)
-        if (explicit != null) {
+        // Explicit metadata quality field first
+        val fromMeta = parseQualityToken(meta.quality)
+        if (fromMeta != null) {
             return FieldEval(
-                value = explicit,
-                suggestions = listOf(explicit),
-                confidence = ConfidenceLevel.HIGH,
-                score = 90,
-                evidence = listOf("Explicit quality metadata: ${meta.quality} -> $explicit")
+                fromMeta, listOf(fromMeta), ConfidenceLevel.HIGH, 95,
+                listOf("Metadata quality: $fromMeta")
             )
         }
-
-        // Only explicit resolution tags in channel name (e.g. "1080p", "4K", "UHD", "720p", "HD", "SD") -> MEDIUM (conservative!)
-        val nameToken = parseQualityTokenFromName(meta.name)
-        if (nameToken != null) {
+        // Exact rule requested by user: read resolution/HD/SD directly from channel name
+        val fromName = parseQualityFromChannelName(meta.name)
+        if (fromName != null) {
             return FieldEval(
-                value = null,
-                suggestions = listOf(nameToken),
-                confidence = ConfidenceLevel.MEDIUM,
-                score = 50,
-                evidence = listOf("Channel name includes quality label '$nameToken' (unverified until stream resolves)"),
-                reason = "Quality tag appears only in the channel name; actual stream resolution has not been verified."
+                fromName, listOf(fromName), ConfidenceLevel.HIGH, 90,
+                listOf("Quality from channel name: $fromName")
             )
         }
-
-        return FieldEval(
-            value = null,
-            suggestions = emptyList(),
-            confidence = ConfidenceLevel.LOW,
-            score = 0,
-            evidence = emptyList()
-        )
+        // No quality written in name or metadata -> leave NULL (do NOT assign anything!)
+        return FieldEval(null, emptyList(), ConfidenceLevel.LOW, 0, emptyList())
     }
 
-    fun parseQualityToken(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        val s = raw.lowercase(Locale.ROOT)
+    /**
+     * Exact user-specified quality extraction from channel names:
+     * - 2160 / 4K / UHD -> "UHD / 4K"
+     * - 1080 / 1080p / 1080i / FHD / Full HD -> "FHD"
+     * - 720 / 720p / HD -> "HD"
+     * - Under 720 (576 / 540 / 480 / 360 / 240) / SD -> "SD"
+     * - Nothing in name -> null
+     */
+    fun parseQualityFromChannelName(name: String): String? {
+        if (name.isBlank()) return null
+        // Check explicit numeric resolutions first (even inside brackets like [1080p] or (720))
+        val numericMatch = Regex("(?<!\\d)(2160|1080|720|576|540|480|360|240)[pi]?(?!\\d)", RegexOption.IGNORE_CASE)
+            .find(name)
+        if (numericMatch != null) {
+            val number = numericMatch.groupValues[1].toIntOrNull()
+            if (number != null) {
+                return when {
+                    number >= 2160 -> "UHD / 4K"
+                    number >= 1080 -> "FHD"
+                    number >= 720 -> "HD"
+                    else -> "SD"
+                }
+            }
+        }
         return when {
-            s.contains("2160") || s.contains("4k") || s.contains("uhd") -> "UHD / 4K"
-            s.contains("1080") || s.contains("fhd") || s.contains("full hd") || s.contains("fullhd") -> "Full HD / 1080p"
-            s.contains("720") || Regex("\\bhd\\b").containsMatchIn(s) -> "HD / 720p"
-            s.contains("480") || s.contains("576") || s.contains("360") || Regex("\\bsd\\b").containsMatchIn(s) -> "SD"
+            Regex("(^|[^A-Za-z0-9])(4K|UHD)([^A-Za-z0-9]|$)", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "UHD / 4K"
+            Regex("(^|[^A-Za-z0-9])(FHD|FULL\\s*HD)([^A-Za-z0-9]|$)", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "FHD"
+            Regex("(^|[^A-Za-z0-9])HD([^A-Za-z0-9]|$)", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "HD"
+            Regex("(^|[^A-Za-z0-9])SD([^A-Za-z0-9]|$)", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "SD"
             else -> null
         }
     }
 
-    private fun parseQualityTokenFromName(name: String): String? {
-        val patterns = listOf(
-            Regex("\\b(4K|UHD|2160p)\\b", RegexOption.IGNORE_CASE) to "UHD / 4K",
-            Regex("\\b(FHD|1080p|Full\\s*HD)\\b", RegexOption.IGNORE_CASE) to "Full HD / 1080p",
-            Regex("\\b(720p|HD)\\b", RegexOption.IGNORE_CASE) to "HD / 720p",
-            Regex("\\b(480p|576p|SD)\\b", RegexOption.IGNORE_CASE) to "SD"
-        )
-        return patterns.firstOrNull { (regex, _) -> regex.containsMatchIn(name) }?.second
+    fun parseQualityToken(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return parseQualityFromChannelName(raw)
     }
 
     fun qualityFromVideoDimensions(width: Int, height: Int): String? {
@@ -520,8 +462,8 @@ object ClassificationEngine {
         val minSide = minOf(width, height)
         return when {
             minSide >= 2000 || maxSide >= 3500 -> "UHD / 4K"
-            minSide >= 1000 || maxSide >= 1800 -> "Full HD / 1080p"
-            minSide >= 680 || maxSide >= 1200 -> "HD / 720p"
+            minSide >= 1000 || maxSide >= 1800 -> "FHD"
+            minSide >= 680 || maxSide >= 1200 -> "HD"
             else -> "SD"
         }
     }
@@ -531,11 +473,6 @@ object ClassificationEngine {
             addAll(meta.genres)
             meta.rawExtraHints["category"]?.let { add(it) }
         }
-        return raw.mapNotNull { g ->
-            val trimmed = g.trim()
-            if (trimmed.isEmpty()) return@mapNotNull null
-            GENRE_NORMALIZATION[trimmed.lowercase(Locale.ROOT)]
-                ?: trimmed.takeIf { it.equals("Regional", true) || it.equals("International", true) }
-        }.distinct()
+        return raw.mapNotNull { normalizeGenre(it) }.distinct()
     }
 }

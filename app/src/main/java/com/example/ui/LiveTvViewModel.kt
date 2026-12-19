@@ -4,11 +4,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.classification.ClassificationEngine
-import com.example.data.classification.ClassificationStatus
 import com.example.data.classification.DuplicateCandidate
 import com.example.data.classification.DuplicateDetector
+import com.example.data.classification.RegistryScanResult
 import com.example.data.db.AddonEntity
+import com.example.data.db.BouquetEntity
 import com.example.data.db.ChannelEntity
+import com.example.data.db.ChannelSourceEntity
 import com.example.data.db.ProgrammeEntity
 import com.example.data.network.ManifestCompatibilityReport
 import com.example.data.network.StremioStream
@@ -30,6 +32,7 @@ import kotlinx.coroutines.launch
 
 enum class AppDestination(val label: String) {
     HOME("Home"),
+    BOUQUETS("Bouquets"),
     LIVE_TV("Live TV"),
     COUNTRIES("Countries"),
     LANGUAGES("Languages"),
@@ -44,8 +47,10 @@ enum class AppDestination(val label: String) {
 enum class ChannelSortOrder(val label: String) {
     NAME_ASC("Name (A–Z)"),
     NAME_DESC("Name (Z–A)"),
+    INDIA_FIRST("India First"),
     RECENTLY_WATCHED("Recently Watched"),
     QUALITY("Quality (Highest)"),
+    MOST_SOURCES("Most Sources"),
     CONFIDENCE("Confidence")
 }
 
@@ -55,11 +60,13 @@ data class ChannelFilterState(
     val quality: String? = null,
     val genre: String? = null,
     val addonId: String? = null,
+    val bouquetKey: String? = null,
+    val bouquetLabel: String? = null,
     val includeUnknown: Boolean = false,
-    val sortOrder: ChannelSortOrder = ChannelSortOrder.NAME_ASC
+    val sortOrder: ChannelSortOrder = ChannelSortOrder.INDIA_FIRST
 ) {
     val activeFilterCount: Int
-        get() = listOfNotNull(country, language, quality, genre, addonId).size
+        get() = listOfNotNull(country, language, quality, genre, addonId, bouquetKey).size
 }
 
 sealed class ConnectionStepState {
@@ -70,6 +77,12 @@ sealed class ConnectionStepState {
     data class Importing(val message: String) : ConnectionStepState()
     data class Imported(val summary: AddonImportSummary) : ConnectionStepState()
     data class Error(val message: String) : ConnectionStepState()
+}
+
+sealed class BroadcastScanState {
+    data object Idle : BroadcastScanState()
+    data class Scanning(val done: Int, val total: Int, val status: String) : BroadcastScanState()
+    data class Completed(val result: RegistryScanResult) : BroadcastScanState()
 }
 
 data class ActivePlayerState(
@@ -85,7 +98,9 @@ data class ActivePlayerState(
 
 data class LiveTvUiState(
     val addons: List<AddonEntity> = emptyList(),
+    val bouquets: List<BouquetEntity> = emptyList(),
     val channels: List<ChannelEntity> = emptyList(),
+    val bouquetChannelKeys: Map<String, Set<String>> = emptyMap(),
     val removedCandidates: List<ChannelEntity> = emptyList(),
     val duplicateCandidates: List<DuplicateCandidate> = emptyList(),
     val preferences: UserPreferences = UserPreferences(),
@@ -94,6 +109,10 @@ data class LiveTvUiState(
     val favourites: List<ChannelEntity>
         get() = channels.filter { it.isFavourite }
 
+    val indianChannels: List<ChannelEntity>
+        get() = channels.filter { it.isIndianChannel }
+            .sortedWith(compareByDescending<ChannelEntity> { it.sourceCount }.thenBy { it.name.lowercase() })
+
     val recentlyWatched: List<ChannelEntity>
         get() = channels.filter { it.lastWatchedAtMs != null }
             .sortedByDescending { it.lastWatchedAtMs }
@@ -101,12 +120,16 @@ data class LiveTvUiState(
 
     val reviewRequiredChannels: List<ChannelEntity>
         get() = channels.filter { it.needsReview }
+            .sortedByDescending { it.isIndianChannel }
 
     val hdChannels: List<ChannelEntity>
         get() = channels.filter {
             val q = it.effectiveQuality
-            q == "UHD / 4K" || q == "Full HD / 1080p" || q == "HD / 720p"
+            q == "UHD / 4K" || q == "FHD" || q == "HD"
         }
+
+    val fhdChannels: List<ChannelEntity>
+        get() = channels.filter { it.effectiveQuality == "FHD" }
 
     val sdChannels: List<ChannelEntity>
         get() = channels.filter { it.effectiveQuality == "SD" }
@@ -115,7 +138,15 @@ data class LiveTvUiState(
         get() = channels
             .groupBy { it.effectiveCountry ?: ClassificationEngine.UNKNOWN }
             .map { (k, v) -> k to v.size }
-            .sortedWith(compareBy<Pair<String, Int>> { it.first == ClassificationEngine.UNKNOWN }.thenByDescending { it.second }.thenBy { it.first })
+            .sortedWith(
+                compareBy<Pair<String, Int>> {
+                    when (it.first) {
+                        "India" -> 0
+                        ClassificationEngine.UNKNOWN -> 2
+                        else -> 1
+                    }
+                }.thenByDescending { it.second }.thenBy { it.first }
+            )
 
     val languageCounts: List<Pair<String, Int>>
         get() = channels
@@ -129,24 +160,13 @@ data class LiveTvUiState(
             .groupBy { it.first }
             .map { (g, list) -> g to list.map { it.second }.distinct().size }
             .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
-
-    val availableQualities: List<Pair<String, Int>>
-        get() = channels
-            .groupBy { it.effectiveQuality ?: ClassificationEngine.UNKNOWN }
-            .map { (q, list) -> q to list.size }
-            .sortedWith(compareBy {
-                when (it.first) {
-                    "UHD / 4K" -> 0
-                    "Full HD / 1080p" -> 1
-                    "HD / 720p" -> 2
-                    "SD" -> 3
-                    else -> 4
-                }
-            })
-
-    val hasAnyEpg: Boolean
-        get() = addons.any { it.supportsEpg }
 }
+
+private data class ExtraDbBundle(
+    val removed: List<ChannelEntity>,
+    val dismissed: List<String>,
+    val prefs: UserPreferences
+)
 
 class LiveTvViewModel(
     private val addonRepository: AddonRepository,
@@ -154,20 +174,33 @@ class LiveTvViewModel(
     private val appPreferences: AppPreferences
 ) : ViewModel() {
 
-    val uiState: StateFlow<LiveTvUiState> = combine(
-        addonRepository.addons,
-        channelRepository.visibleChannels,
+    private val extraBundleFlow = combine(
         channelRepository.removedCandidates,
         channelRepository.dismissedDuplicates,
         appPreferences.preferences
-    ) { addons, channels, removed, dismissed, prefs ->
-        val candidates = DuplicateDetector.findCandidates(channels, dismissed.toSet())
+    ) { removed, dismissed, prefs -> ExtraDbBundle(removed, dismissed, prefs) }
+
+    val uiState: StateFlow<LiveTvUiState> = combine(
+        addonRepository.addons,
+        addonRepository.bouquets,
+        channelRepository.visibleChannels,
+        channelRepository.allChannelSources,
+        extraBundleFlow
+    ) { addons, bouquets, channels, allSources, extra ->
+        val candidates = DuplicateDetector.findCandidates(channels, extra.dismissed.toSet())
+        val bouquetMap = mutableMapOf<String, MutableSet<String>>()
+        allSources.forEach { src ->
+            val bk = src.bouquetKey ?: return@forEach
+            bouquetMap.getOrPut(bk) { mutableSetOf() }.add(src.channelKey)
+        }
         LiveTvUiState(
             addons = addons,
+            bouquets = bouquets,
             channels = channels,
-            removedCandidates = removed,
+            bouquetChannelKeys = bouquetMap,
+            removedCandidates = extra.removed,
             duplicateCandidates = candidates,
-            preferences = prefs,
+            preferences = extra.prefs,
             isInitialLoaded = true
         )
     }.stateIn(
@@ -178,6 +211,9 @@ class LiveTvViewModel(
 
     private val _connectionState = MutableStateFlow<ConnectionStepState>(ConnectionStepState.Idle)
     val connectionState: StateFlow<ConnectionStepState> = _connectionState.asStateFlow()
+
+    private val _broadcastScanState = MutableStateFlow<BroadcastScanState>(BroadcastScanState.Idle)
+    val broadcastScanState: StateFlow<BroadcastScanState> = _broadcastScanState.asStateFlow()
 
     private val _filterState = MutableStateFlow(ChannelFilterState())
     val filterState: StateFlow<ChannelFilterState> = _filterState.asStateFlow()
@@ -219,7 +255,7 @@ class LiveTvViewModel(
 
     fun validateAddonUrl(rawUrl: String) {
         viewModelScope.launch {
-            _connectionState.value = ConnectionStepState.Validating("Validating manifest URL and capabilities…")
+            _connectionState.value = ConnectionStepState.Validating("Validating manifest URL and bouquets…")
             val result = addonRepository.validateManifest(rawUrl)
             result.fold(
                 onSuccess = { report ->
@@ -240,21 +276,22 @@ class LiveTvViewModel(
 
     fun importValidatedAddon(report: ManifestCompatibilityReport, customName: String?) {
         viewModelScope.launch {
-            _connectionState.value = ConnectionStepState.Importing("Starting Live TV discovery…")
+            _connectionState.value = ConnectionStepState.Importing("Starting bouquet & channel discovery…")
             val result = addonRepository.importAddon(
                 report = report,
                 customName = customName,
                 enrichMeta = uiState.value.preferences.autoEnrichMetadata,
-                onProgress = { msg ->
-                    _connectionState.value = ConnectionStepState.Importing(msg)
-                }
+                onProgress = { msg -> _connectionState.value = ConnectionStepState.Importing(msg) }
             )
             result.fold(
                 onSuccess = { summary ->
                     _connectionState.value = ConnectionStepState.Imported(summary)
                     _showAddAddonDialog.value = false
+                    val mergedNote = if (summary.consolidatedCount > 0) {
+                        ", ${summary.consolidatedCount} duplicates combined"
+                    } else ""
                     _statusMessage.value =
-                        "Connected ${summary.addon.displayName}: ${summary.discoveredChannels} Live TV channel(s) imported."
+                        "Connected ${summary.addon.displayName}: ${summary.bouquetCount} bouquet(s), ${summary.discoveredChannels} channel(s)$mergedNote."
                 },
                 onFailure = { error ->
                     _connectionState.value = ConnectionStepState.Error(
@@ -275,11 +312,11 @@ class LiveTvViewModel(
             )
             res.fold(
                 onSuccess = { summary ->
-                    val suffix = if (summary.removedCandidateCount > 0) {
-                        " (${summary.removedCandidateCount} no longer listed)"
+                    val mergedNote = if (summary.consolidatedCount > 0) {
+                        ", ${summary.consolidatedCount} combined"
                     } else ""
                     _statusMessage.value =
-                        "Refreshed ${addon.displayName}: ${summary.newlyAddedCount} new, ${summary.updatedCount} updated$suffix."
+                        "Refreshed ${addon.displayName}: ${summary.bouquetCount} bouquet(s), ${summary.newlyAddedCount} new$mergedNote."
                 },
                 onFailure = { err ->
                     _statusMessage.value =
@@ -326,7 +363,45 @@ class LiveTvViewModel(
     fun deleteAllRemovedChannels() {
         viewModelScope.launch {
             channelRepository.deleteAllRemovedChannels()
-            _statusMessage.value = "Removed channels that are no longer present in the add-on."
+            _statusMessage.value = "Removed channels no longer present in add-on."
+        }
+    }
+
+    // --- Dedicated Official Broadcast Mapping Engine & Consolidation ---
+
+    fun runBroadcastMappingScan() {
+        if (_broadcastScanState.value is BroadcastScanState.Scanning) return
+        viewModelScope.launch {
+            val result = channelRepository.runOfficialBroadcastMappingScan { done, total, status ->
+                _broadcastScanState.value = BroadcastScanState.Scanning(done, total, status)
+            }
+            _broadcastScanState.value = BroadcastScanState.Completed(result)
+            val srcLabel = if (result.usedOnlineRegistry) "official online registry" else "curated broadcast database"
+            _statusMessage.value =
+                "Mapped ${result.matchedCount}/${result.scannedCount} channels (${result.indianMatchedCount} Indian) using $srcLabel."
+        }
+    }
+
+    fun dismissBroadcastScanSummary() {
+        _broadcastScanState.value = BroadcastScanState.Idle
+    }
+
+    fun consolidateChannelsNow() {
+        viewModelScope.launch {
+            val merged = addonRepository.consolidateAllChannelsInternal()
+            _statusMessage.value = if (merged > 0) {
+                "Combined $merged duplicate channel entries into unified multi-source channels."
+            } else {
+                "All matching channels are already combined."
+            }
+        }
+    }
+
+    fun clearRecentlyWatched() {
+        viewModelScope.launch {
+            channelRepository.clearRecentlyWatched()
+            appPreferences.setLastChannelKey(null)
+            _statusMessage.value = "Recently watched history cleared."
         }
     }
 
@@ -349,12 +424,17 @@ class LiveTvViewModel(
     fun filterChannels(
         source: List<ChannelEntity>,
         filters: ChannelFilterState,
-        query: String = ""
+        query: String = "",
+        bouquetChannelKeys: Map<String, Set<String>> = emptyMap()
     ): List<ChannelEntity> {
         val q = query.trim().lowercase()
+        val allowedByBouquet = filters.bouquetKey?.let { bouquetChannelKeys[it] }
+
         val filtered = source.filter { ch ->
-            // Combined AND filtering: unclassified channels are excluded from confirmed filters
-            // unless the user explicitly enables Unknown or picks Unknown specifically.
+            if (allowedByBouquet != null && ch.channelKey !in allowedByBouquet && ch.bouquetKey != filters.bouquetKey) {
+                return@filter false
+            }
+
             val countryMatch = when (val target = filters.country) {
                 null -> true
                 ClassificationEngine.UNKNOWN -> ch.effectiveCountry == null
@@ -374,7 +454,7 @@ class LiveTvViewModel(
             val qualityMatch = when (val target = filters.quality) {
                 null -> true
                 ClassificationEngine.UNKNOWN -> ch.effectiveQuality == null
-                "HD" -> ch.effectiveQuality in setOf("UHD / 4K", "Full HD / 1080p", "HD / 720p") ||
+                "HD" -> ch.effectiveQuality in setOf("UHD / 4K", "FHD", "HD") ||
                     (filters.includeUnknown && ch.effectiveQuality == null)
                 else -> ch.effectiveQuality?.equals(target, true) == true ||
                     (filters.includeUnknown && ch.effectiveQuality == null)
@@ -392,6 +472,7 @@ class LiveTvViewModel(
 
             if (q.isEmpty()) return@filter true
             ch.name.lowercase().contains(q) ||
+                (ch.officialName?.lowercase()?.contains(q) == true) ||
                 (ch.effectiveCountry?.lowercase()?.contains(q) == true) ||
                 (ch.effectiveLanguage?.lowercase()?.contains(q) == true) ||
                 ch.effectiveGenres.any { it.lowercase().contains(q) } ||
@@ -401,16 +482,24 @@ class LiveTvViewModel(
         return when (filters.sortOrder) {
             ChannelSortOrder.NAME_ASC -> filtered.sortedBy { it.name.lowercase() }
             ChannelSortOrder.NAME_DESC -> filtered.sortedByDescending { it.name.lowercase() }
+            ChannelSortOrder.INDIA_FIRST -> filtered.sortedWith(
+                compareByDescending<ChannelEntity> { it.isIndianChannel }
+                    .thenByDescending { it.sourceCount }
+                    .thenBy { it.name.lowercase() }
+            )
             ChannelSortOrder.RECENTLY_WATCHED -> filtered.sortedByDescending { it.lastWatchedAtMs ?: 0L }
             ChannelSortOrder.QUALITY -> filtered.sortedBy {
                 when (it.effectiveQuality) {
                     "UHD / 4K" -> 0
-                    "Full HD / 1080p" -> 1
-                    "HD / 720p" -> 2
+                    "FHD" -> 1
+                    "HD" -> 2
                     "SD" -> 3
                     else -> 4
                 }
             }
+            ChannelSortOrder.MOST_SOURCES -> filtered.sortedWith(
+                compareByDescending<ChannelEntity> { it.sourceCount }.thenBy { it.name.lowercase() }
+            )
             ChannelSortOrder.CONFIDENCE -> filtered.sortedByDescending { it.confidenceScore }
         }
     }
@@ -458,15 +547,11 @@ class LiveTvViewModel(
     }
 
     fun leaveUnclassified(channelKey: String) {
-        viewModelScope.launch {
-            channelRepository.leaveUnclassified(channelKey)
-        }
+        viewModelScope.launch { channelRepository.leaveUnclassified(channelKey) }
     }
 
     fun skipReview(channelKey: String) {
-        viewModelScope.launch {
-            channelRepository.skipReview(channelKey)
-        }
+        viewModelScope.launch { channelRepository.skipReview(channelKey) }
     }
 
     fun mergeDuplicate(candidate: DuplicateCandidate) {
@@ -477,12 +562,10 @@ class LiveTvViewModel(
     }
 
     fun dismissDuplicate(candidate: DuplicateCandidate) {
-        viewModelScope.launch {
-            channelRepository.dismissDuplicate(candidate.pairKey)
-        }
+        viewModelScope.launch { channelRepository.dismissDuplicate(candidate.pairKey) }
     }
 
-    // --- Built-in Player & On-Demand Stream Resolution ---
+    // --- Built-in Player & Multi-Source On-Demand Stream Resolution ---
 
     fun openChannel(channel: ChannelEntity, playlist: List<ChannelEntity> = uiState.value.channels) {
         val resolvedList = if (playlist.any { it.channelKey == channel.channelKey }) playlist else listOf(channel) + playlist
@@ -526,21 +609,15 @@ class LiveTvViewModel(
     }
 
     fun onStreamStartedSuccessfully(channelKey: String, stream: StremioStream) {
-        viewModelScope.launch {
-            channelRepository.rememberWorkingStream(channelKey, stream)
-        }
+        viewModelScope.launch { channelRepository.rememberWorkingStream(channelKey, stream) }
     }
 
     fun onResolutionDetected(channelKey: String, quality: String, resolution: String) {
-        viewModelScope.launch {
-            channelRepository.updateDetectedQuality(channelKey, quality, resolution)
-        }
+        viewModelScope.launch { channelRepository.updateDetectedQuality(channelKey, quality, resolution) }
     }
 
     fun onStreamPlaybackFailed(channelKey: String, reason: String) {
-        viewModelScope.launch {
-            channelRepository.recordPlayFailure(channelKey, reason)
-        }
+        viewModelScope.launch { channelRepository.recordPlayFailure(channelKey, reason) }
     }
 
     private fun resolveCurrentChannelStream(channel: ChannelEntity) {
@@ -597,7 +674,6 @@ class LiveTvViewModel(
     private fun observeEpgForChannel(channel: ChannelEntity) {
         currentEpgJob?.cancel()
         currentEpgJob = viewModelScope.launch {
-            // Try refreshing real EPG if add-on declares meta/EPG
             launch { channelRepository.refreshChannelMetaAndEpg(channel) }
             channelRepository.observeUpcomingProgrammes(channel.channelKey).collect { list ->
                 _activePlayer.update { state ->
@@ -648,6 +724,7 @@ class LiveTvViewModel(
             addonRepository.resetAllData()
             appPreferences.resetAll()
             _connectionState.value = ConnectionStepState.Idle
+            _broadcastScanState.value = BroadcastScanState.Idle
             _filterState.value = ChannelFilterState()
             _searchQuery.value = ""
             _statusMessage.value = "All add-ons, channels, and preferences have been reset."

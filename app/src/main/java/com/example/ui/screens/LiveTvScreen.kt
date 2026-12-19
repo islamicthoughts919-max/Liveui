@@ -171,6 +171,14 @@ fun LiveTvScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        filters.bouquetKey?.let {
+                            FilterChip(
+                                selected = true,
+                                onClick = { onUpdateFilters { it.copy(bouquetKey = null, bouquetLabel = null) } },
+                                label = { Text(filters.bouquetLabel ?: "Bouquet") },
+                                trailingIcon = { Icon(Icons.Rounded.Clear, null, Modifier.size(14.dp)) }
+                            )
+                        }
                         filters.country?.let { c ->
                             FilterChip(
                                 selected = true,
@@ -246,7 +254,7 @@ fun LiveTvScreen(
                             )
                             FilterChipGroup(
                                 label = "Quality",
-                                options = listOf("UHD / 4K", "Full HD / 1080p", "HD / 720p", "HD", "SD", "Unknown"),
+                                options = listOf("UHD / 4K", "FHD", "HD", "SD", "Unknown"),
                                 selected = filters.quality,
                                 onSelect = { sel -> onUpdateFilters { it.copy(quality = if (it.quality == sel) null else sel) } }
                             )

@@ -34,6 +34,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.classification.ClassificationEngine
 import com.example.data.classification.DuplicateCandidate
 import com.example.data.db.ChannelEntity
+import com.example.ui.BroadcastScanState
 import com.example.ui.components.ChannelLogoBox
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.MetadataPill
@@ -62,6 +64,9 @@ import com.example.ui.components.MetadataPill
 fun ReviewCenterScreen(
     reviewChannels: List<ChannelEntity>,
     duplicateCandidates: List<DuplicateCandidate>,
+    scanState: BroadcastScanState,
+    onRunBroadcastScan: () -> Unit,
+    onConsolidateDuplicates: () -> Unit,
     onConfirm: (channelKey: String, country: String?, language: String?, quality: String?, genres: List<String>?) -> Unit,
     onBulkConfirm: (List<ChannelEntity>) -> Unit,
     onLeaveUnclassified: (String) -> Unit,
@@ -83,6 +88,70 @@ fun ReviewCenterScreen(
     } && selectedChannels.map { it.evidence }.distinct().size == 1
 
     Column(modifier = modifier.fillMaxSize()) {
+        // Dedicated Official Broadcast Mapping Engine card (India #1 priority)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Official Broadcast Mapping Engine",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Maps all channels (India #1 priority) to official broadcasters using the curated Indian/global database and live IPTV-org registry. Never overwrites your manual edits.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                when (scanState) {
+                    is BroadcastScanState.Scanning -> {
+                        val frac = if (scanState.total > 0) scanState.done.toFloat() / scanState.total.toFloat() else 0f
+                        LinearProgressIndicator(
+                            progress = { frac.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "${scanState.done}/${scanState.total} • ${scanState.status}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    is BroadcastScanState.Completed -> {
+                        Text(
+                            text = "Matched ${scanState.result.matchedCount}/${scanState.result.scannedCount} (${scanState.result.indianMatchedCount} Indian) • ${scanState.result.unmatchedCount} unmatched",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    BroadcastScanState.Idle -> Unit
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onRunBroadcastScan,
+                        enabled = scanState !is BroadcastScanState.Scanning,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("run_broadcast_mapper_button")
+                    ) {
+                        Text(if (scanState is BroadcastScanState.Scanning) "Scanning…" else "Map All Channels")
+                    }
+                    OutlinedButton(
+                        onClick = onConsolidateDuplicates,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Combine Sources")
+                    }
+                }
+            }
+        }
+
         TabRow(
             selectedTabIndex = selectedTab,
             containerColor = MaterialTheme.colorScheme.surface,

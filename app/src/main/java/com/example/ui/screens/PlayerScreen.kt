@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -136,6 +139,7 @@ fun PlayerScreen(
     onResolutionDetected: (channelKey: String, quality: String, resolution: String) -> Unit,
     onStreamStartedSuccessfully: (channelKey: String, stream: StremioStream) -> Unit,
     onStreamFailed: (channelKey: String, reason: String) -> Unit,
+    onEditClassification: (ChannelEntity) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -472,7 +476,24 @@ fun PlayerScreen(
                             playback.resolutionText?.let { res ->
                                 MetadataPill(text = res)
                             }
+                            if (playerState.channel.sourceCount > 1) {
+                                MetadataPill(
+                                    text = "${playerState.channel.sourceCount} sources",
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                                    contentColor = MaterialTheme.colorScheme.secondary
+                                )
+                            }
                         }
+                    }
+                    IconButton(
+                        onClick = { onEditClassification(playerState.channel) },
+                        modifier = Modifier.testTag("player_edit_classification_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit channel details",
+                            tint = Color.White
+                        )
                     }
                     IconButton(onClick = { onToggleFavourite(playerState.channel) }) {
                         Icon(
@@ -556,11 +577,52 @@ fun PlayerScreen(
                             }
                         }
 
-                        // Volume + utility buttons
+                        // Scrollable utility buttons with Sources pill always immediately visible
                         Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.End
                         ) {
+                            if (playerState.playableStreams.isNotEmpty()) {
+                                val selectedIdx = playerState.playableStreams.indexOfFirst {
+                                    it.index == playerState.selectedStream?.index && it.url == playerState.selectedStream?.url
+                                }.takeIf { it >= 0 }
+                                val srcLabel = if (playerState.playableStreams.size > 1 && selectedIdx != null) {
+                                    "Src ${selectedIdx + 1}/${playerState.playableStreams.size}"
+                                } else {
+                                    "Sources"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(99.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .clickable { activeSheet = PlayerOverlaySheet.STREAMS }
+                                        .testTag("player_streams_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Tune,
+                                            contentDescription = "Change stream source",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = srcLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                             IconButton(onClick = { controller.toggleMute() }) {
                                 Icon(
                                     imageVector = if (playback.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
@@ -573,14 +635,6 @@ fun PlayerScreen(
                                 onValueChange = { controller.setVolume(it) },
                                 modifier = Modifier.width(80.dp)
                             )
-                            if (playerState.playableStreams.size > 1) {
-                                IconButton(
-                                    onClick = { activeSheet = PlayerOverlaySheet.STREAMS },
-                                    modifier = Modifier.testTag("player_streams_button")
-                                ) {
-                                    Icon(Icons.Rounded.Tune, "Switch stream source", tint = MaterialTheme.colorScheme.primary)
-                                }
-                            }
                             if (playback.audioTracks.size > 1) {
                                 IconButton(onClick = { activeSheet = PlayerOverlaySheet.AUDIO }) {
                                     Icon(Icons.Rounded.Audiotrack, "Audio tracks", tint = Color.White)
@@ -686,7 +740,8 @@ fun PlayerScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(playerState.playableStreams, key = { "stream_${it.index}_${it.url}" }) { stream ->
-                                val isSelected = playerState.selectedStream?.index == stream.index
+                                val isSelected = playerState.selectedStream?.index == stream.index &&
+                                    playerState.selectedStream?.url == stream.url
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
@@ -698,17 +753,37 @@ fun PlayerScreen(
                                             onSelectStream(stream)
                                             activeSheet = PlayerOverlaySheet.NONE
                                         }
+                                        .testTag("stream_source_item_${stream.index}")
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(12.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
                                             MetadataPill(text = stream.streamFormatBadge, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
                                             MetadataPill(
                                                 text = if (stream.isHttps) "HTTPS" else "HTTP",
                                                 containerColor = if (stream.isHttps) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
                                                 contentColor = if (stream.isHttps) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary
+                                            )
+                                            if (isSelected) {
+                                                MetadataPill(
+                                                    text = "PLAYING",
+                                                    containerColor = MaterialTheme.colorScheme.primary,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                        stream.sourceOriginLabel?.takeIf { it.isNotBlank() }?.let { origin ->
+                                            Text(
+                                                text = origin,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                         Text(

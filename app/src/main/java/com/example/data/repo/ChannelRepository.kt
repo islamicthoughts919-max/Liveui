@@ -1,9 +1,14 @@
 package com.example.data.repo
 
+import com.example.data.classification.BroadcastMappingEngine
+import com.example.data.classification.ClassificationEngine
 import com.example.data.classification.ClassificationStatus
+import com.example.data.classification.RegistryScanResult
 import com.example.data.db.AddonDao
 import com.example.data.db.ChannelDao
 import com.example.data.db.ChannelEntity
+import com.example.data.db.ChannelSourceDao
+import com.example.data.db.ChannelSourceEntity
 import com.example.data.db.DismissedDuplicateEntity
 import com.example.data.db.DuplicateDao
 import com.example.data.db.ProgrammeDao
@@ -11,7 +16,12 @@ import com.example.data.db.ProgrammeEntity
 import com.example.data.network.StremioApiClient
 import com.example.data.network.StremioStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 sealed class StreamResolutionResult {
@@ -34,10 +44,12 @@ class ChannelRepository(
     private val apiClient: StremioApiClient,
     private val addonDao: AddonDao,
     private val channelDao: ChannelDao,
+    private val channelSourceDao: ChannelSourceDao,
     private val programmeDao: ProgrammeDao,
     private val duplicateDao: DuplicateDao
 ) {
     val visibleChannels: Flow<List<ChannelEntity>> = channelDao.observeVisibleChannels()
+    val allChannelSources: Flow<List<ChannelSourceEntity>> = channelSourceDao.observeAllSources()
     val removedCandidates: Flow<List<ChannelEntity>> = channelDao.observeRemovedCandidates()
     val dismissedDuplicates: Flow<List<String>> = duplicateDao.observeDismissedKeys()
 
@@ -52,6 +64,10 @@ class ChannelRepository(
 
     suspend fun recordWatched(channelKey: String) = withContext(Dispatchers.IO) {
         channelDao.recordWatched(channelKey, System.currentTimeMillis())
+    }
+
+    suspend fun clearRecentlyWatched() = withContext(Dispatchers.IO) {
+        channelDao.clearAllRecentlyWatched()
     }
 
     suspend fun rememberWorkingStream(channelKey: String, stream: StremioStream) = withContext(Dispatchers.IO) {
@@ -104,7 +120,11 @@ class ChannelRepository(
     }
 
     suspend fun mergeDuplicate(primaryKey: String, secondaryKey: String) = withContext(Dispatchers.IO) {
+        channelSourceDao.reassignSources(secondaryKey, primaryKey)
         channelDao.mergeChannel(secondaryKey, primaryKey)
+        val count = channelSourceDao.getSourcesForChannel(primaryKey)
+            .map { "${it.addonId}|${it.originalId}" }.distinct().size.coerceAtLeast(1)
+        channelDao.updateSourceCount(primaryKey, count)
     }
 
     suspend fun dismissDuplicate(pairKey: String) = withContext(Dispatchers.IO) {
@@ -120,37 +140,197 @@ class ChannelRepository(
     }
 
     /**
-     * Resolves streams for a single channel strictly on demand.
-     * Uses the exact original channel ID as videoId (including when metadata contains programme videos).
-     * Prioritizes direct HTTPS streams over HTTP, and respects the user's last working stream.
+     * Dedicated Official Broadcast Mapping Engine scan (India #1 priority).
+     * 1. Attempts to fetch the live public IPTV-org official channel registry (HTTPS, no key).
+     * 2. Scans ALL visible channels (skipping user-confirmed edits so manual changes are never lost).
+     * 3. Maps official broadcast name, country, language, category, and name-based quality (FHD/HD/SD).
      */
-    suspend fun resolveStreams(channel: ChannelEntity): StreamResolutionResult = withContext(Dispatchers.IO) {
-        val addon = addonDao.getAddonById(channel.addonId)
-            ?: return@withContext StreamResolutionResult.Error("The source add-on for this channel is no longer connected.")
+    suspend fun runOfficialBroadcastMappingScan(
+        onProgress: (done: Int, total: Int, status: String) -> Unit = { _, _, _ -> }
+    ): RegistryScanResult = withContext(Dispatchers.IO) {
+        val channels = channelDao.getVisibleChannels()
+        val total = channels.size
+        onProgress(0, total, "Connecting to official broadcast registry…")
+        val onlineRegistry = BroadcastMappingEngine.fetchOnlineOfficialRegistry(apiClient.okHttpClient)
+        val usedOnline = onlineRegistry.isNotEmpty()
 
-        val streamsResult = apiClient.fetchStreams(
-            baseUrl = addon.baseUrl,
-            type = channel.contentType,
-            channelId = channel.originalId
-        )
+        val updates = mutableListOf<ChannelEntity>()
+        var matched = 0
+        var indianMatched = 0
+        var unmatched = 0
 
-        if (streamsResult.isFailure) {
-            val message = streamsResult.exceptionOrNull()?.message
-                ?: "Unable to reach the add-on stream endpoint."
-            return@withContext StreamResolutionResult.Error(message)
+        channels.forEachIndexed { idx, ch ->
+            if (idx % 10 == 0 || idx == total - 1) {
+                onProgress(
+                    idx + 1, total,
+                    if (usedOnline) "Mapping Indian & global channels against ${onlineRegistry.size} official entries…"
+                    else "Mapping channels against curated Indian & global broadcast database…"
+                )
+            }
+
+            if (ch.userConfirmed) {
+                matched++
+                if (ch.isIndianChannel) indianMatched++
+                return@forEachIndexed
+            }
+
+            val match = BroadcastMappingEngine.matchChannel(ch.name, onlineRegistry)
+            val nameQuality = ch.advertisedQuality ?: ClassificationEngine.parseQualityFromChannelName(ch.name)
+
+            if (match != null) {
+                matched++
+                if (match.country.equals("India", ignoreCase = true)) indianMatched++
+
+                val mergedGenres = buildList {
+                    addAll(ch.effectiveGenres)
+                    match.category?.let { add(it) }
+                }.distinct()
+
+                val resolvedLang = match.language ?: ch.autoLanguage
+                val status = if (resolvedLang != null) {
+                    ClassificationStatus.AUTO_HIGH.name
+                } else {
+                    ClassificationStatus.REVIEW_REQUIRED.name
+                }
+
+                updates.add(
+                    ch.copy(
+                        normalizedName = BroadcastMappingEngine.normalizeBaseChannelName(ch.name),
+                        officialName = match.officialName,
+                        mappingSource = match.source,
+                        autoCountry = match.country,
+                        countryConfidence = "HIGH",
+                        autoLanguage = resolvedLang,
+                        languageConfidence = if (resolvedLang != null) "HIGH" else ch.languageConfidence,
+                        advertisedQuality = nameQuality,
+                        genresCsv = mergedGenres.joinToString("|"),
+                        overallConfidence = if (resolvedLang != null) "HIGH" else "MEDIUM",
+                        confidenceScore = if (resolvedLang != null) 96 else 75,
+                        classificationStatus = status,
+                        evidence = "Mapped to '${match.officialName}' via ${match.source}",
+                        uncertaintyReason = if (resolvedLang == null) "Country verified; please confirm primary language." else null,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+            } else {
+                unmatched++
+                // Still ensure name-based quality rule is applied cleanly if missing
+                if (nameQuality != ch.advertisedQuality) {
+                    updates.add(
+                        ch.copy(
+                            normalizedName = BroadcastMappingEngine.normalizeBaseChannelName(ch.name),
+                            advertisedQuality = nameQuality,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
         }
 
-        val allStreams = streamsResult.getOrThrow()
-        if (allStreams.isEmpty()) {
-            return@withContext StreamResolutionResult.NoPlayableStream(
-                message = "The add-on returned no stream sources for ${channel.name}."
+        if (updates.isNotEmpty()) {
+            channelDao.upsertChannels(updates)
+        }
+
+        RegistryScanResult(
+            scannedCount = total,
+            matchedCount = matched,
+            indianMatchedCount = indianMatched,
+            usedOnlineRegistry = usedOnline,
+            registrySize = onlineRegistry.size,
+            unmatchedCount = unmatched
+        )
+    }
+
+    /**
+     * Resolves streams across ALL linked sources for a consolidated channel (with bounded concurrency).
+     * Tags every stream with its exact add-on / bouquet origin so the player shows all available sources!
+     */
+    suspend fun resolveStreams(channel: ChannelEntity): StreamResolutionResult = withContext(Dispatchers.IO) {
+        val linkedSources = channelSourceDao.getSourcesForChannel(channel.channelKey)
+            .distinctBy { "${it.addonId}::${it.contentType.lowercase()}::${it.originalId}" }
+
+        val sourcesToQuery = linkedSources.ifEmpty {
+            listOf(
+                ChannelSourceEntity(
+                    sourceKey = channel.channelKey,
+                    channelKey = channel.channelKey,
+                    addonId = channel.addonId,
+                    addonName = "",
+                    bouquetKey = channel.bouquetKey,
+                    bouquetName = channel.sourceCatalogName,
+                    originalId = channel.originalId,
+                    contentType = channel.contentType,
+                    rawName = channel.name,
+                    qualityTag = channel.advertisedQuality
+                )
             )
         }
 
-        // Prioritize direct HTTPS streams over HTTP while preserving relative order
-        val playable = allStreams.filter { it.isPlayableInternally }
+        val allAddons = addonDao.getAllAddons().associateBy { it.addonId }
+        val semaphore = Semaphore(4)
+        var lastErrorMsg: String? = null
+        val collected = mutableListOf<StremioStream>()
+
+        coroutineScope {
+            val responses = sourcesToQuery.map { src ->
+                async {
+                    semaphore.withPermit {
+                        val addon = allAddons[src.addonId] ?: return@withPermit Result.failure(
+                            IllegalStateException("Source add-on is no longer connected.")
+                        )
+                        val originLabel = buildString {
+                            val label = src.bouquetName?.takeIf { it.isNotBlank() } ?: addon.displayName
+                            append(label)
+                            if (!src.qualityTag.isNullOrBlank()) append(" • ${src.qualityTag}")
+                        }
+                        apiClient.fetchStreams(
+                            baseUrl = addon.baseUrl,
+                            type = src.contentType,
+                            channelId = src.originalId
+                        ).map { list ->
+                            list.map { stream ->
+                                stream.copy(sourceOriginLabel = originLabel)
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+
+            responses.forEach { res ->
+                res.fold(
+                    onSuccess = { list -> collected.addAll(list) },
+                    onFailure = { err -> lastErrorMsg = err.message }
+                )
+            }
+        }
+
+        if (collected.isEmpty()) {
+            return@withContext if (lastErrorMsg != null) {
+                StreamResolutionResult.Error(lastErrorMsg!!)
+            } else {
+                StreamResolutionResult.NoPlayableStream(
+                    message = "The connected add-on source(s) returned no streams for ${channel.name}."
+                )
+            }
+        }
+
+        // Deduplicate identical direct URLs while preserving distinct sources & reassign clean indices
+        val deduped = mutableListOf<StremioStream>()
+        val seenUrls = mutableSetOf<String>()
+        collected.forEachIndexed { _, stream ->
+            val u = stream.url?.trim()
+            if (!u.isNullOrBlank()) {
+                if (seenUrls.add(u)) {
+                    deduped.add(stream.copy(index = deduped.size))
+                }
+            } else {
+                deduped.add(stream.copy(index = deduped.size))
+            }
+        }
+
+        val playable = deduped.filter { it.isPlayableInternally }
             .sortedByDescending { if (it.isHttps) 1 else 0 }
-        val incompatible = allStreams.filterNot { it.isPlayableInternally }
+        val incompatible = deduped.filterNot { it.isPlayableInternally }
 
         if (playable.isEmpty()) {
             val typesDesc = incompatible.map { it.streamFormatBadge }.distinct().joinToString(", ")
@@ -160,22 +340,18 @@ class ChannelRepository(
             )
         }
 
-        // Recall last working stream if still offered by the add-on
         val preferred = playable.firstOrNull {
             !channel.lastWorkingStreamUrl.isNullOrBlank() && it.url == channel.lastWorkingStreamUrl
         } ?: playable.first()
 
         StreamResolutionResult.Ready(
-            allStreams = allStreams,
+            allStreams = deduped,
             playableStreams = playable,
             incompatibleStreams = incompatible,
             preferredStream = preferred
         )
     }
 
-    /**
-     * Fetches fresh meta/EPG on demand when the user opens a channel and the add-on declares meta/EPG.
-     */
     suspend fun refreshChannelMetaAndEpg(channel: ChannelEntity) = withContext(Dispatchers.IO) {
         val addon = addonDao.getAddonById(channel.addonId) ?: return@withContext
         if (!addon.supportsMeta) return@withContext

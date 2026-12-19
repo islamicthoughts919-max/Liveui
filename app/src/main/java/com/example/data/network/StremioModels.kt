@@ -190,7 +190,8 @@ data class StremioStream(
     val externalUrl: String? = null,
     val requestHeaders: Map<String, String> = emptyMap(),
     val notWebReady: Boolean = false,
-    val sourceType: StreamSourceType = StreamSourceType.UNSUPPORTED
+    val sourceType: StreamSourceType = StreamSourceType.UNSUPPORTED,
+    val sourceOriginLabel: String? = null
 ) {
     val isPlayableInternally: Boolean
         get() = sourceType == StreamSourceType.DIRECT_HLS ||
@@ -207,6 +208,7 @@ data class StremioStream(
                     "$cleanedName — $cleanedDesc"
                 cleanedName != null -> cleanedName
                 cleanedDesc != null -> cleanedDesc
+                !sourceOriginLabel.isNullOrBlank() -> sourceOriginLabel
                 else -> "Source ${index + 1}"
             }
         }

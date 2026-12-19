@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.classification.BroadcastMappingEngine
 import com.example.data.classification.ClassificationEngine
 import com.example.data.classification.ClassificationStatus
 import com.example.data.classification.ConfidenceLevel
@@ -136,10 +137,10 @@ class StremioProtocolAndClassificationTest {
         assertEquals(ClassificationStatus.AUTO_HIGH, resExplicit.status)
         assertEquals("India", resExplicit.country)
         assertEquals("Telugu", resExplicit.language)
-        assertEquals("Full HD / 1080p", resExplicit.advertisedQuality)
+        assertEquals("FHD", resExplicit.advertisedQuality)
         assertEquals(listOf("News"), resExplicit.genres)
 
-        // Language English does NOT imply country UK/US
+        // Language English does NOT imply country UK/US; HD in name now assigns "HD" per exact quality rule
         val langOnly = StremioMetaItem(
             id = "ch_2",
             type = "tv",
@@ -150,8 +151,66 @@ class StremioProtocolAndClassificationTest {
         assertEquals(ClassificationStatus.REVIEW_REQUIRED, resLangOnly.status)
         assertNull(resLangOnly.country)
         assertEquals("English", resLangOnly.language)
-        assertEquals(ConfidenceLevel.MEDIUM, resLangOnly.qualityConfidence)
-        assertNull(resLangOnly.advertisedQuality) // Not auto-finalized solely from name
+        assertEquals(ConfidenceLevel.HIGH, resLangOnly.qualityConfidence)
+        assertEquals("HD", resLangOnly.advertisedQuality)
+    }
+
+    @Test
+    fun classificationEngine_appliesExactNameQualityRulesAndLeavesUnmarkedBlank() {
+        val uhd = ClassificationEngine.classify(StremioMetaItem(id = "q1", type = "tv", name = "Star Sports 4K"))
+        assertEquals("UHD / 4K", uhd.advertisedQuality)
+
+        val fhd1080 = ClassificationEngine.classify(StremioMetaItem(id = "q2", type = "tv", name = "Aaj Tak 1080p"))
+        assertEquals("FHD", fhd1080.advertisedQuality)
+
+        val fhdWord = ClassificationEngine.classify(StremioMetaItem(id = "q3", type = "tv", name = "Sony Max FHD"))
+        assertEquals("FHD", fhdWord.advertisedQuality)
+
+        val hd720 = ClassificationEngine.classify(StremioMetaItem(id = "q4", type = "tv", name = "Star Maa 720p"))
+        assertEquals("HD", hd720.advertisedQuality)
+
+        val hdWord = ClassificationEngine.classify(StremioMetaItem(id = "q5", type = "tv", name = "Colors TV HD"))
+        assertEquals("HD", hdWord.advertisedQuality)
+
+        val sd576 = ClassificationEngine.classify(StremioMetaItem(id = "q6", type = "tv", name = "DD National 576i"))
+        assertEquals("SD", sd576.advertisedQuality)
+
+        val sd480 = ClassificationEngine.classify(StremioMetaItem(id = "q7", type = "tv", name = "Zee TV 480p"))
+        assertEquals("SD", sd480.advertisedQuality)
+
+        val sdWord = ClassificationEngine.classify(StremioMetaItem(id = "q8", type = "tv", name = "Sun TV SD"))
+        assertEquals("SD", sdWord.advertisedQuality)
+
+        // No quality marker in name or metadata -> must remain null for manual assignment
+        val unmarked = ClassificationEngine.classify(StremioMetaItem(id = "q9", type = "tv", name = "Custom Local Channel"))
+        assertNull(unmarked.advertisedQuality)
+    }
+
+    @Test
+    fun broadcastMappingEngine_prioritizesIndianChannelsAndNormalizesMultiSourceNames() {
+        val starPlus = BroadcastMappingEngine.matchCurated("Star Plus HD")
+        assertNotNull(starPlus)
+        assertEquals("India", starPlus?.country)
+        assertEquals("Hindi", starPlus?.language)
+        assertEquals("Entertainment", starPlus?.category)
+
+        val starMaa = BroadcastMappingEngine.matchCurated("Star Maa 1080p")
+        assertNotNull(starMaa)
+        assertEquals("India", starMaa?.country)
+        assertEquals("Telugu", starMaa?.language)
+
+        val aajTak = BroadcastMappingEngine.matchCurated("Aaj Tak 720p")
+        assertNotNull(aajTak)
+        assertEquals("India", aajTak?.country)
+        assertEquals("Hindi", aajTak?.language)
+        assertEquals("News", aajTak?.category)
+
+        // Same channel across bouquets with different quality/suffix labels normalizes identically
+        val n1 = BroadcastMappingEngine.normalizeBaseChannelName("Star Plus HD")
+        val n2 = BroadcastMappingEngine.normalizeBaseChannelName("Star Plus 1080p")
+        val n3 = BroadcastMappingEngine.normalizeBaseChannelName("[IN] Star Plus FHD")
+        assertEquals(n1, n2)
+        assertEquals(n2, n3)
     }
 
     @Test
