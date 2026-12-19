@@ -3,10 +3,13 @@ package com.example.data.prefs
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 private val Context.liveTvDataStore by preferencesDataStore(name = "live_tv_preferences")
 
@@ -42,7 +45,11 @@ class AppPreferences(private val context: Context) {
         val CONFIRM_MEDIUM = booleanPreferencesKey("confirm_medium_confidence")
     }
 
-    val preferences: Flow<UserPreferences> = context.liveTvDataStore.data.map { prefs ->
+    val preferences: Flow<UserPreferences> = context.liveTvDataStore.data
+        .catch { err ->
+            if (err is IOException) emit(emptyPreferences()) else throw err
+        }
+        .map { prefs ->
         val aspectRaw = prefs[Keys.ASPECT_RATIO]
         val aspect = AspectRatioMode.entries.firstOrNull { it.name == aspectRaw } ?: AspectRatioMode.FIT
         UserPreferences(

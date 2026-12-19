@@ -1,0 +1,243 @@
+package com.example
+
+import android.content.Context
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.db.LiveTvDatabase
+import com.example.data.db.AddonEntity
+import com.example.data.db.BouquetEntity
+import com.example.data.db.ChannelEntity
+import com.example.data.db.ChannelSourceEntity
+import com.example.ui.AppDestination
+import com.example.ui.BroadcastScanState
+import com.example.ui.ChannelFilterState
+import com.example.ui.LiveTvUiState
+import com.example.ui.screens.BouquetsScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LiveTvScreen
+import com.example.ui.screens.ReviewCenterScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.LiveTvTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class StartupCrashTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun mainActivity_completesInitialLoadAndRendersWithoutCrash() {
+        val caught = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> caught.set(e) }
+        try {
+            val deadline = System.currentTimeMillis() + 8000L
+            var loaded = false
+            while (System.currentTimeMillis() < deadline && !loaded) {
+                composeRule.waitForIdle()
+                val err = caught.get()
+                if (err != null) throw AssertionError("Uncaught background crash on startup!", err)
+                val app = composeRule.activity.application as LiveTvApplication
+                val hasContent = try {
+                    kotlinx.coroutines.runBlocking {
+                        app.container.addonRepository.addons.first()
+                        true
+                    }
+                } catch (e: Throwable) {
+                    throw AssertionError("Room DB failed on startup!", e)
+                }
+                if (hasContent) loaded = true
+                Thread.sleep(100)
+            }
+            composeRule.waitForIdle()
+            val err = caught.get()
+            if (err != null) throw AssertionError("Uncaught background crash on startup!", err)
+            assertTrue("Expected initial load to complete", loaded)
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(prevHandler)
+        }
+    }
+
+    @Test
+    fun roomDatabase_migration1To2_withExistingRows_succeeds() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dbName = "migration_rows_test.db"
+            context.deleteDatabase(dbName)
+
+            val config = SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(1) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `addons` (
+                                `addonId` TEXT NOT NULL,
+                                `stremioId` TEXT NOT NULL,
+                                `name` TEXT NOT NULL,
+                                `customName` TEXT,
+                                `version` TEXT NOT NULL,
+                                `description` TEXT NOT NULL,
+                                `manifestUrl` TEXT NOT NULL,
+                                `baseUrl` TEXT NOT NULL,
+                                `logoUrl` TEXT,
+                                `isHttps` INTEGER NOT NULL,
+                                `supportsMeta` INTEGER NOT NULL,
+                                `supportsStream` INTEGER NOT NULL,
+                                `supportsEpg` INTEGER NOT NULL,
+                                `resourcesJson` TEXT NOT NULL,
+                                `typesJson` TEXT NOT NULL,
+                                `catalogsCount` INTEGER NOT NULL,
+                                `channelCount` INTEGER NOT NULL,
+                                `lastSyncTimeMs` INTEGER,
+                                `lastSyncStatus` TEXT NOT NULL,
+                                `lastError` TEXT,
+                                `createdAtMs` INTEGER NOT NULL,
+                                PRIMARY KEY(`addonId`)
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_addons_manifestUrl` ON `addons` (`manifestUrl`)")
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `channels` (
+                                `channelKey` TEXT NOT NULL,
+                                `addonId` TEXT NOT NULL,
+                                `originalId` TEXT NOT NULL,
+                                `contentType` TEXT NOT NULL,
+                                `name` TEXT NOT NULL,
+                                `logoUrl` TEXT,
+                                `description` TEXT,
+                                `sourceCatalogId` TEXT,
+                                `sourceCatalogName` TEXT,
+                                `rawCountry` TEXT,
+                                `rawCountryCode` TEXT,
+                                `rawLanguage` TEXT,
+                                `genresCsv` TEXT NOT NULL,
+                                `autoCountry` TEXT,
+                                `suggestedCountriesCsv` TEXT NOT NULL,
+                                `countryConfidence` TEXT NOT NULL,
+                                `autoLanguage` TEXT,
+                                `suggestedLanguagesCsv` TEXT NOT NULL,
+                                `languageConfidence` TEXT NOT NULL,
+                                `advertisedQuality` TEXT,
+                                `suggestedQualitiesCsv` TEXT NOT NULL,
+                                `detectedQuality` TEXT,
+                                `detectedResolution` TEXT,
+                                `overallConfidence` TEXT NOT NULL,
+                                `confidenceScore` INTEGER NOT NULL,
+                                `classificationStatus` TEXT NOT NULL,
+                                `evidence` TEXT NOT NULL,
+                                `uncertaintyReason` TEXT,
+                                `userConfirmed` INTEGER NOT NULL,
+                                `userCountry` TEXT,
+                                `userLanguage` TEXT,
+                                `userQuality` TEXT,
+                                `userGenresCsv` TEXT,
+                                `isFavourite` INTEGER NOT NULL,
+                                `lastWatchedAtMs` INTEGER,
+                                `watchCount` INTEGER NOT NULL,
+                                `lastWorkingStreamIndex` INTEGER,
+                                `lastWorkingStreamLabel` TEXT,
+                                `lastWorkingStreamUrl` TEXT,
+                                `lastPlayFailureReason` TEXT,
+                                `mergedIntoKey` TEXT,
+                                `missingFromLatestSync` INTEGER NOT NULL,
+                                `importedAtMs` INTEGER NOT NULL,
+                                `updatedAtMs` INTEGER NOT NULL,
+                                PRIMARY KEY(`channelKey`)
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL("CREATE INDEX IF NOT EXISTS `index_channels_addonId` ON `channels` (`addonId`)")
+                        db.execSQL("CREATE INDEX IF NOT EXISTS `index_channels_originalId` ON `channels` (`originalId`)")
+                        db.execSQL("CREATE INDEX IF NOT EXISTS `index_channels_isFavourite` ON `channels` (`isFavourite`)")
+                        db.execSQL("CREATE INDEX IF NOT EXISTS `index_channels_classificationStatus` ON `channels` (`classificationStatus`)")
+                        db.execSQL("CREATE INDEX IF NOT EXISTS `index_channels_lastWatchedAtMs` ON `channels` (`lastWatchedAtMs`)")
+                        db.execSQL("CREATE INDEX IF NOT EXISTS `index_channels_name` ON `channels` (`name`)")
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `programmes` (
+                                `programmeKey` TEXT NOT NULL,
+                                `channelKey` TEXT NOT NULL,
+                                `title` TEXT NOT NULL,
+                                `description` TEXT,
+                                `startTimeMs` INTEGER NOT NULL,
+                                `endTimeMs` INTEGER NOT NULL,
+                                `thumbnailUrl` TEXT,
+                                PRIMARY KEY(`programmeKey`)
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL("CREATE INDEX IF NOT EXISTS `index_programmes_channelKey` ON `programmes` (`channelKey`)")
+                        db.execSQL("CREATE INDEX IF NOT EXISTS `index_programmes_startTimeMs` ON `programmes` (`startTimeMs`)")
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `dismissed_duplicates` (
+                                `pairKey` TEXT NOT NULL,
+                                `dismissedAtMs` INTEGER NOT NULL,
+                                PRIMARY KEY(`pairKey`)
+                            )
+                            """.trimIndent()
+                        )
+                        // Insert sample v1 rows!
+                        db.execSQL(
+                            """
+                            INSERT INTO `addons` VALUES ('a1', 'org.test', 'Test IPTV', NULL, '1.0', 'desc', 'https://example.com/manifest.json', 'https://example.com', NULL, 1, 0, 1, 0, '[]', '["tv"]', 1, 1, 1000, 'Connected', NULL, 1000)
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            INSERT INTO `channels` VALUES ('a1::tv::1', 'a1', '1', 'tv', 'Star Plus HD', NULL, NULL, 'cat1', 'India', 'India', 'IN', 'Hindi', 'Entertainment', 'India', 'India', 'HIGH', 'Hindi', 'Hindi', 'HIGH', 'HD', 'HD', NULL, NULL, 'HIGH', 90, 'AUTO_HIGH', 'test', NULL, 0, NULL, NULL, NULL, NULL, 1, 1000, 1, NULL, NULL, NULL, NULL, NULL, 0, 1000, 1000)
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+            FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
+
+            val db = Room.databaseBuilder(context, LiveTvDatabase::class.java, dbName)
+                .addMigrations(LiveTvDatabase.MIGRATION_1_2)
+                .allowMainThreadQueries()
+                .build()
+            val channels = db.channelDao().getVisibleChannels()
+            assertEquals(1, channels.size)
+            assertEquals("Star Plus HD", channels.first().name)
+            assertEquals(1, channels.first().sourceCount)
+            assertTrue(channels.first().isFavourite)
+            db.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun broadcastMappingEngine_handlesBracketedAndPrefixedNamesWithoutRegexError() {
+        val cases = listOf(
+            "[IN] Star Plus (HD) {4K}" to "star plus",
+            "IND | Aaj Tak 1080p [Backup]" to "aaj tak",
+            "IN: Colors TV 720p" to "colors",
+            "UK - BBC News (50fps) FHD" to "bbc news",
+            "&TV HD" to "and tv"
+        )
+        for ((input, expectedContains) in cases) {
+            val out = com.example.data.classification.BroadcastMappingEngine.normalizeBaseChannelName(input)
+            assertTrue("Expected '$out' for '$input' to contain '$expectedContains'", out.contains(expectedContains))
+        }
+    }
+}

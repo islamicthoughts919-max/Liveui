@@ -19,6 +19,11 @@ data class DuplicateCandidate(
  */
 object DuplicateDetector {
 
+    private val QUALITY_NOISE_REGEX = Regex("""\b(hd|fhd|uhd|4k|sd|tv|live|channel|1080p|720p)\b""")
+    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]""")
+    private const val MAX_GROUP_SCAN = 40
+    private const val MAX_CANDIDATES = 150
+
     fun findCandidates(
         channels: List<ChannelEntity>,
         dismissedPairKeys: Set<String>
@@ -29,9 +34,13 @@ object DuplicateDetector {
         val candidates = mutableListOf<DuplicateCandidate>()
 
         for ((normalized, group) in grouped) {
+            if (candidates.size >= MAX_CANDIDATES) break
             if (normalized.length < 3 || group.size < 2) continue
-            for (i in group.indices) {
-                for (j in i + 1 until group.size) {
+            val limit = minOf(group.size, MAX_GROUP_SCAN)
+            for (i in 0 until limit) {
+                if (candidates.size >= MAX_CANDIDATES) break
+                for (j in i + 1 until limit) {
+                    if (candidates.size >= MAX_CANDIDATES) break
                     val a = group[i]
                     val b = group[j]
                     val key = canonicalPairKey(a.channelKey, b.channelKey)
@@ -96,9 +105,9 @@ object DuplicateDetector {
     }
 
     fun normalizeNameForComparison(name: String): String {
-        return name.lowercase(Locale.ROOT)
-            .replace(Regex("\\b(hd|fhd|uhd|4k|sd|tv|live|channel|1080p|720p)\\b"), "")
-            .replace(Regex("[^a-z0-9]"), "")
-            .trim()
+        return NON_ALNUM_REGEX.replace(
+            QUALITY_NOISE_REGEX.replace(name.lowercase(Locale.ROOT), ""),
+            ""
+        ).trim()
     }
 }

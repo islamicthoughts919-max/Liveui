@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
@@ -52,6 +53,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.db.ChannelEntity
+import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassPanel
 import com.example.ui.components.MobileBottomNavBar
 import com.example.ui.components.MobileDrawerContent
@@ -113,6 +115,26 @@ fun LiveTvApp(
             contentAlignment = Alignment.Center
         ) {
             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        }
+        return
+    }
+
+    // Graceful recovery UI if local DB or DataStore encountered an unexpected error on startup
+    val loadError = state.loadError
+    if (loadError != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center
+        ) {
+            EmptyStateView(
+                title = "Unable to load library",
+                message = loadError,
+                icon = Icons.Rounded.ErrorOutline,
+                actionLabel = "Reset Local Data",
+                onAction = { viewModel.resetAllAppData() }
+            )
         }
         return
     }

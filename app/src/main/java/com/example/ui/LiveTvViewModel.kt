@@ -21,11 +21,14 @@ import com.example.data.repo.AddonImportSummary
 import com.example.data.repo.AddonRepository
 import com.example.data.repo.ChannelRepository
 import com.example.data.repo.StreamResolutionResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -104,7 +107,8 @@ data class LiveTvUiState(
     val removedCandidates: List<ChannelEntity> = emptyList(),
     val duplicateCandidates: List<DuplicateCandidate> = emptyList(),
     val preferences: UserPreferences = UserPreferences(),
-    val isInitialLoaded: Boolean = false
+    val isInitialLoaded: Boolean = false,
+    val loadError: String? = null
 ) {
     val favourites: List<ChannelEntity>
         get() = channels.filter { it.isFavourite }
@@ -187,7 +191,9 @@ class LiveTvViewModel(
         channelRepository.allChannelSources,
         extraBundleFlow
     ) { addons, bouquets, channels, allSources, extra ->
-        val candidates = DuplicateDetector.findCandidates(channels, extra.dismissed.toSet())
+        val candidates = runCatching {
+            DuplicateDetector.findCandidates(channels, extra.dismissed.toSet())
+        }.getOrDefault(emptyList())
         val bouquetMap = mutableMapOf<String, MutableSet<String>>()
         allSources.forEach { src ->
             val bk = src.bouquetKey ?: return@forEach
@@ -203,11 +209,21 @@ class LiveTvViewModel(
             preferences = extra.prefs,
             isInitialLoaded = true
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = LiveTvUiState()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .catch { err ->
+            emit(
+                LiveTvUiState(
+                    isInitialLoaded = true,
+                    loadError = err.message ?: "Failed to load local database."
+                )
+            )
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = LiveTvUiState()
+        )
 
     private val _connectionState = MutableStateFlow<ConnectionStepState>(ConnectionStepState.Idle)
     val connectionState: StateFlow<ConnectionStepState> = _connectionState.asStateFlow()

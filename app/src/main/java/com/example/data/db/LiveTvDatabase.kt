@@ -71,11 +71,30 @@ abstract class LiveTvDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_channel_sources_addonId` ON `channel_sources` (`addonId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_channel_sources_bouquetKey` ON `channel_sources` (`bouquetKey`)")
 
-                db.execSQL("ALTER TABLE `channels` ADD COLUMN `normalizedName` TEXT NOT NULL DEFAULT ''")
-                db.execSQL("ALTER TABLE `channels` ADD COLUMN `officialName` TEXT")
-                db.execSQL("ALTER TABLE `channels` ADD COLUMN `mappingSource` TEXT")
-                db.execSQL("ALTER TABLE `channels` ADD COLUMN `bouquetKey` TEXT")
-                db.execSQL("ALTER TABLE `channels` ADD COLUMN `sourceCount` INTEGER NOT NULL DEFAULT 1")
+                val existingColumns = mutableSetOf<String>()
+                db.query("PRAGMA table_info(`channels`)").use { cursor ->
+                    val nameIdx = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0) {
+                            existingColumns.add(cursor.getString(nameIdx))
+                        }
+                    }
+                }
+                if ("normalizedName" !in existingColumns) {
+                    db.execSQL("ALTER TABLE `channels` ADD COLUMN `normalizedName` TEXT NOT NULL DEFAULT ''")
+                }
+                if ("officialName" !in existingColumns) {
+                    db.execSQL("ALTER TABLE `channels` ADD COLUMN `officialName` TEXT")
+                }
+                if ("mappingSource" !in existingColumns) {
+                    db.execSQL("ALTER TABLE `channels` ADD COLUMN `mappingSource` TEXT")
+                }
+                if ("bouquetKey" !in existingColumns) {
+                    db.execSQL("ALTER TABLE `channels` ADD COLUMN `bouquetKey` TEXT")
+                }
+                if ("sourceCount" !in existingColumns) {
+                    db.execSQL("ALTER TABLE `channels` ADD COLUMN `sourceCount` INTEGER NOT NULL DEFAULT 1")
+                }
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_channels_normalizedName` ON `channels` (`normalizedName`)")
             }
         }
@@ -87,6 +106,8 @@ abstract class LiveTvDatabase : RoomDatabase() {
                 "live_tv.db"
             )
                 .addMigrations(MIGRATION_1_2)
+                .fallbackToDestructiveMigration(dropAllTables = true)
+                .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                 .build()
         }
     }

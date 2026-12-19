@@ -378,6 +378,12 @@ object BroadcastMappingEngine {
         }
     }
 
+    private val BRACKET_TAG_REGEX = Regex("""\[[^\]]*\]|\([^)]*\)|\{[^\}]*\}""")
+    private val LEADING_PREFIX_REGEX = Regex("""^\s*(in|ind|india|uk|gb|us|usa|pk|pak|bd|ae|uae|ca|au|int|eng|hin|tel|tam|mal|kan)\s*[:|\-]\s*""")
+    private val QUALITY_TAG_REGEX = Regex("""\b(2160p?|4k|uhd|fhd|full\s*hd|1080[pi]?|720p?|576[pi]?|540p?|480p?|360p?|240p?|hd|sd|hq|hevc|h265|h264|50fps|60fps|raw|vip|backup|alt|server\s*\d+)\b""")
+    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]+""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
     /**
      * Normalizes a raw Stremio/IPTV channel name for BOTH:
      * 1. Automatic duplicate channel consolidation across multiple sources/bouquets.
@@ -390,20 +396,17 @@ object BroadcastMappingEngine {
         if (rawName.isBlank()) return ""
         var s = rawName.lowercase(Locale.ROOT)
         // Strip bracketed annotations like [1080p], (HD), {Multi}, [IN]
-        s = s.replace(Regex("\\[[^\\]]*\\]|\\([^)]*\\)|\\{[^}]*\\}"), " ")
+        s = BRACKET_TAG_REGEX.replace(s, " ")
         // Strip leading country/region prefixes separated by : or | or -
-        s = s.replace(Regex("^\\s*(in|ind|india|uk|gb|us|usa|pk|pak|bd|ae|uae|ca|au|int|eng|hin|tel|tam|mal|kan)\\s*[:|\\-]\\s*"), " ")
-        // Replace trailing separators and punctuation while keeping & (e.g. &tv, &pictures)
+        s = LEADING_PREFIX_REGEX.replace(s, " ")
+        // Replace & so "&tv" matches "and tv"
         s = s.replace("&", " and ")
         // Strip quality / codec / frame-rate tags
-        s = s.replace(
-            Regex("\\b(2160p?|4k|uhd|fhd|full\\s*hd|1080[pi]?|720p?|576[pi]?|540p?|480p?|360p?|240p?|hd|sd|hq|hevc|h265|h264|50fps|60fps|raw|vip|backup|alt|server\\s*\\d+)\\b"),
-            " "
-        )
+        s = QUALITY_TAG_REGEX.replace(s, " ")
         // Collapse non-alphanumeric chars
-        s = s.replace(Regex("[^a-z0-9]+"), " ").trim()
+        s = NON_ALNUM_REGEX.replace(s, " ").trim()
         // Collapse multiple spaces
-        s = s.replace(Regex("\\s+"), " ")
+        s = MULTI_SPACE_REGEX.replace(s, " ")
         return s
     }
 
