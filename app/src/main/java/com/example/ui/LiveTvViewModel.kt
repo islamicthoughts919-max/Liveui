@@ -47,6 +47,63 @@ enum class AppDestination(val label: String) {
     SETTINGS("Settings")
 }
 
+data class NavHistoryEntry(
+    val destination: AppDestination,
+    val filters: ChannelFilterState = ChannelFilterState(),
+    val searchQuery: String = ""
+)
+
+data class NavigationState(
+    val currentDestination: AppDestination = AppDestination.HOME,
+    val backStack: List<NavHistoryEntry> = emptyList()
+) {
+    val canGoBack: Boolean get() = backStack.isNotEmpty()
+}
+
+internal const val MAX_NAV_BACK_STACK = 24
+
+internal fun pushDestination(
+    state: NavigationState,
+    target: AppDestination,
+    currentFilters: ChannelFilterState,
+    currentSearchQuery: String
+): NavigationState {
+    if (target == state.currentDestination) return state
+    val entry = NavHistoryEntry(
+        destination = state.currentDestination,
+        filters = currentFilters,
+        searchQuery = currentSearchQuery
+    )
+    return NavigationState(
+        currentDestination = target,
+        backStack = (state.backStack + entry).takeLast(MAX_NAV_BACK_STACK)
+    )
+}
+
+internal fun popDestination(state: NavigationState): Pair<NavigationState, NavHistoryEntry?> {
+    if (state.backStack.isEmpty()) return state to null
+    val previous = state.backStack.last()
+    return NavigationState(
+        currentDestination = previous.destination,
+        backStack = state.backStack.dropLast(1)
+    ) to previous
+}
+
+internal fun replaceCurrentDestination(
+    state: NavigationState,
+    target: AppDestination
+): NavigationState {
+    val previous = state.backStack.lastOrNull()
+    return if (previous?.destination == target) {
+        NavigationState(
+            currentDestination = target,
+            backStack = state.backStack.dropLast(1)
+        )
+    } else {
+        state.copy(currentDestination = target)
+    }
+}
+
 enum class ChannelSortOrder(val label: String) {
     NAME_ASC("Name (A–Z)"),
     NAME_DESC("Name (Z–A)"),
@@ -287,6 +344,40 @@ class LiveTvViewModel(
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _navigationState = MutableStateFlow(NavigationState())
+    val navigationState: StateFlow<NavigationState> = _navigationState.asStateFlow()
+
+    fun navigateTo(target: AppDestination, nextFilters: ChannelFilterState? = null) {
+        val currentFilters = _filterState.value
+        val currentQuery = _searchQuery.value
+        _navigationState.update { state ->
+            pushDestination(state, target, currentFilters, currentQuery)
+        }
+        if (nextFilters != null) {
+            _filterState.value = nextFilters
+        }
+    }
+
+    fun navigateBack(): Boolean {
+        var popped: NavHistoryEntry? = null
+        _navigationState.update { state ->
+            val (nextState, entry) = popDestination(state)
+            popped = entry
+            nextState
+        }
+        val restored = popped ?: return false
+        _filterState.value = restored.filters
+        _searchQuery.value = restored.searchQuery
+        return true
+    }
+
+    fun replaceDestination(target: AppDestination, clearFilters: Boolean = false) {
+        _navigationState.update { state -> replaceCurrentDestination(state, target) }
+        if (clearFilters) {
+            clearFilters()
+        }
+    }
 
     private val _activePlayer = MutableStateFlow<ActivePlayerState?>(null)
     val activePlayer: StateFlow<ActivePlayerState?> = _activePlayer.asStateFlow()
@@ -1081,6 +1172,7 @@ class LiveTvViewModel(
             _broadcastScanState.value = BroadcastScanState.Idle
             _filterState.value = ChannelFilterState()
             _searchQuery.value = ""
+            _navigationState.value = NavigationState()
             _statusMessage.value = "All add-ons, channels, and preferences have been reset."
         }
     }

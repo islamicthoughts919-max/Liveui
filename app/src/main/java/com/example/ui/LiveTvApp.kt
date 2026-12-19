@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -48,7 +49,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,7 +108,8 @@ fun LiveTvApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var currentDestination by rememberSaveable { mutableStateOf(AppDestination.HOME) }
+    val navState by viewModel.navigationState.collectAsStateWithLifecycle()
+    val currentDestination = navState.currentDestination
     var editingChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var actionTargetChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var deleteConfirmChannel by remember { mutableStateOf<ChannelEntity?>(null) }
@@ -259,9 +260,9 @@ fun LiveTvApp(
         return
     }
 
-    // Back from secondary tabs returns cleanly to Home
-    BackHandler(enabled = currentDestination != AppDestination.HOME) {
-        currentDestination = AppDestination.HOME
+    // Back pops the actual previous screen (and its filters/search) from the backstack
+    BackHandler(enabled = navState.canGoBack) {
+        viewModel.navigateBack()
     }
 
     CompositionLocalProvider(LocalIsTv provides isTvDevice) {
@@ -279,69 +280,69 @@ fun LiveTvApp(
                         onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
                         onToggleFavourite = { viewModel.toggleFavourite(it) },
                         onChannelLongClick = { actionTargetChannel = it },
-                        onNavigate = { currentDestination = it },
+                        onNavigate = { viewModel.navigateTo(it) },
                         onFilterCountry = { country ->
-                            viewModel.updateFilters {
-                                ChannelFilterState(
+                            viewModel.navigateTo(
+                                AppDestination.LIVE_TV,
+                                nextFilters = ChannelFilterState(
                                     country = country,
                                     includeUnknown = state.preferences.includeUnknownInFilters
                                 )
-                            }
-                            currentDestination = AppDestination.LIVE_TV
+                            )
                         },
                         onFilterLanguage = { lang ->
-                            viewModel.updateFilters {
-                                ChannelFilterState(
+                            viewModel.navigateTo(
+                                AppDestination.LIVE_TV,
+                                nextFilters = ChannelFilterState(
                                     language = lang,
                                     includeUnknown = state.preferences.includeUnknownInFilters
                                 )
-                            }
-                            currentDestination = AppDestination.LIVE_TV
+                            )
                         },
                         onFilterGenre = { genre ->
-                            viewModel.updateFilters {
-                                ChannelFilterState(
+                            viewModel.navigateTo(
+                                AppDestination.LIVE_TV,
+                                nextFilters = ChannelFilterState(
                                     genre = genre,
                                     includeUnknown = state.preferences.includeUnknownInFilters
                                 )
-                            }
-                            currentDestination = AppDestination.LIVE_TV
+                            )
                         },
                         onFilterQuality = { q ->
-                            viewModel.updateFilters {
-                                ChannelFilterState(
+                            viewModel.navigateTo(
+                                AppDestination.LIVE_TV,
+                                nextFilters = ChannelFilterState(
                                     quality = q,
                                     includeUnknown = state.preferences.includeUnknownInFilters
                                 )
-                            }
-                            currentDestination = AppDestination.LIVE_TV
+                            )
                         },
                         onClearRecent = { viewModel.clearRecentlyWatched() },
                         onOpenBouquet = { key, label ->
-                            viewModel.updateFilters {
-                                ChannelFilterState(
+                            viewModel.navigateTo(
+                                AppDestination.LIVE_TV,
+                                nextFilters = ChannelFilterState(
                                     bouquetKey = key,
                                     bouquetLabel = label,
                                     includeUnknown = state.preferences.includeUnknownInFilters
                                 )
-                            }
-                            currentDestination = AppDestination.LIVE_TV
+                            )
                         },
-                        onAddAddon = { currentDestination = AppDestination.ADDONS }
+                        onAddAddon = { viewModel.navigateTo(AppDestination.ADDONS) }
                     )
 
                     AppDestination.BOUQUETS -> BouquetsScreen(
                         bouquets = state.bouquets,
                         selectedBouquetKey = filters.bouquetKey,
                         onSelectBouquet = { bouquet ->
-                            viewModel.updateFilters {
-                                ChannelFilterState(
+                            viewModel.navigateTo(
+                                AppDestination.LIVE_TV,
+                                nextFilters = ChannelFilterState(
                                     bouquetKey = bouquet.bouquetKey,
                                     bouquetLabel = bouquet.displayName,
                                     includeUnknown = state.preferences.includeUnknownInFilters
                                 )
-                            }
-                            currentDestination = AppDestination.LIVE_TV
+                            )
                         },
                         onDeleteBouquet = { bouquet ->
                             viewModel.deleteBouquet(bouquet.bouquetKey, bouquet.displayName)
@@ -371,7 +372,7 @@ fun LiveTvApp(
                             onDeleteChannels = { viewModel.deleteChannels(it) },
                             onDeleteCurrentBouquet = { bKey, bLabel ->
                                 viewModel.deleteBouquet(bKey, bLabel)
-                                currentDestination = AppDestination.BOUQUETS
+                                viewModel.replaceDestination(AppDestination.BOUQUETS, clearFilters = true)
                             }
                         )
                     }
@@ -380,13 +381,13 @@ fun LiveTvApp(
                         kind = DimensionKind.COUNTRY,
                         entries = state.countryCounts,
                         onSelectEntry = { country ->
-                            viewModel.updateFilters {
-                                ChannelFilterState(
+                            viewModel.navigateTo(
+                                AppDestination.LIVE_TV,
+                                nextFilters = ChannelFilterState(
                                     country = country,
                                     includeUnknown = state.preferences.includeUnknownInFilters
                                 )
-                            }
-                            currentDestination = AppDestination.LIVE_TV
+                            )
                         }
                     )
 
@@ -394,13 +395,13 @@ fun LiveTvApp(
                         kind = DimensionKind.LANGUAGE,
                         entries = state.languageCounts,
                         onSelectEntry = { lang ->
-                            viewModel.updateFilters {
-                                ChannelFilterState(
+                            viewModel.navigateTo(
+                                AppDestination.LIVE_TV,
+                                nextFilters = ChannelFilterState(
                                     language = lang,
                                     includeUnknown = state.preferences.includeUnknownInFilters
                                 )
-                            }
-                            currentDestination = AppDestination.LIVE_TV
+                            )
                         }
                     )
 
@@ -408,13 +409,13 @@ fun LiveTvApp(
                         kind = DimensionKind.CATEGORY,
                         entries = state.genreCounts,
                         onSelectEntry = { genre ->
-                            viewModel.updateFilters {
-                                ChannelFilterState(
+                            viewModel.navigateTo(
+                                AppDestination.LIVE_TV,
+                                nextFilters = ChannelFilterState(
                                     genre = genre,
                                     includeUnknown = state.preferences.includeUnknownInFilters
                                 )
-                            }
-                            currentDestination = AppDestination.LIVE_TV
+                            )
                         }
                     )
 
@@ -497,12 +498,12 @@ fun LiveTvApp(
                         reviewCount = state.reviewRequiredChannels.size,
                         hiddenCount = state.hiddenCount,
                         scanState = broadcastScanState,
-                        onManageAddons = { currentDestination = AppDestination.ADDONS },
-                        onOpenBouquets = { currentDestination = AppDestination.BOUQUETS },
+                        onManageAddons = { viewModel.navigateTo(AppDestination.ADDONS) },
+                        onOpenBouquets = { viewModel.navigateTo(AppDestination.BOUQUETS) },
                         onRefreshAll = { viewModel.refreshAllAddons() },
                         onRunBroadcastScan = { viewModel.runBroadcastMappingScan() },
                         onConsolidateDuplicates = { viewModel.consolidateChannelsNow() },
-                        onOpenReviewCenter = { currentDestination = AppDestination.REVIEW },
+                        onOpenReviewCenter = { viewModel.navigateTo(AppDestination.REVIEW) },
                         onOpenHiddenChannels = {
                             viewModel.loadHiddenChannels()
                             showHiddenChannelsDialog = true
@@ -546,7 +547,7 @@ fun LiveTvApp(
                 TvNavigationRail(
                     current = currentDestination,
                     reviewCount = state.reviewRequiredChannels.size,
-                    onSelect = { currentDestination = it }
+                    onSelect = { viewModel.navigateTo(it) }
                 )
                 Scaffold(
                     modifier = Modifier.weight(1f),
@@ -560,6 +561,20 @@ fun LiveTvApp(
                                 .padding(horizontal = 24.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (navState.canGoBack) {
+                                IconButton(
+                                    onClick = { viewModel.navigateBack() },
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .testTag("topbar_back_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Go back",
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                            }
                             Text(
                                 text = currentDestination.label,
                                 style = MaterialTheme.typography.headlineLarge,
@@ -597,7 +612,7 @@ fun LiveTvApp(
                         current = currentDestination,
                         reviewCount = state.reviewRequiredChannels.size,
                         onSelect = { dest ->
-                            currentDestination = dest
+                            viewModel.navigateTo(dest)
                             scope.launch { drawerState.close() }
                         }
                     )
@@ -615,11 +630,29 @@ fun LiveTvApp(
                                 )
                             },
                             navigationIcon = {
-                                IconButton(
-                                    onClick = { scope.launch { drawerState.open() } },
-                                    modifier = Modifier.testTag("menu_drawer_button")
-                                ) {
-                                    Icon(Icons.Rounded.Menu, contentDescription = "Open navigation menu")
+                                val showBackInsteadOfMenu = navState.canGoBack && (
+                                    filters.activeFilterCount > 0 && currentDestination == AppDestination.LIVE_TV ||
+                                        currentDestination !in setOf(
+                                            AppDestination.HOME,
+                                            AppDestination.LIVE_TV,
+                                            AppDestination.BOUQUETS,
+                                            AppDestination.FAVOURITES
+                                        )
+                                    )
+                                if (showBackInsteadOfMenu) {
+                                    IconButton(
+                                        onClick = { viewModel.navigateBack() },
+                                        modifier = Modifier.testTag("topbar_back_button")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Go back")
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = { scope.launch { drawerState.open() } },
+                                        modifier = Modifier.testTag("menu_drawer_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Menu, contentDescription = "Open navigation menu")
+                                    }
                                 }
                             },
                             actions = {
@@ -637,7 +670,7 @@ fun LiveTvApp(
                                 }
                                 if (state.reviewRequiredChannels.isNotEmpty() && currentDestination != AppDestination.REVIEW) {
                                     IconButton(
-                                        onClick = { currentDestination = AppDestination.REVIEW },
+                                        onClick = { viewModel.navigateTo(AppDestination.REVIEW) },
                                         modifier = Modifier.testTag("topbar_review_button")
                                     ) {
                                         Icon(
@@ -663,7 +696,7 @@ fun LiveTvApp(
                         ) {
                             MobileBottomNavBar(
                                 current = currentDestination,
-                                onSelect = { currentDestination = it }
+                                onSelect = { viewModel.navigateTo(it) }
                             )
                         }
                     }

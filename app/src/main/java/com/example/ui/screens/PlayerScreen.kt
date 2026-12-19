@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.view.KeyEvent
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -16,7 +17,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +69,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -78,7 +84,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,25 +92,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.R
 import com.example.data.db.ChannelEntity
 import com.example.data.db.ProgrammeEntity
 import com.example.data.network.StremioStream
@@ -134,12 +145,14 @@ import okhttp3.OkHttpClient
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 private enum class PlayerOverlaySheet {
     NONE,
     CHANNELS,
     STREAMS,
     RESOLUTION,
+    ZOOM,
     AUDIO,
     SUBTITLES,
     EPG
@@ -179,14 +192,35 @@ fun PlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var activeSheet by remember { mutableStateOf(PlayerOverlaySheet.NONE) }
     var isLandscapeForced by remember { mutableStateOf(false) }
-    var swipeAccumulator by remember { mutableFloatStateOf(0f) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var playPauseFocused by remember { mutableStateOf(false) }
+    var zoomState by remember { mutableStateOf(VideoZoomState()) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var zoomHudTick by remember { mutableIntStateOf(0) }
+    var zoomHudVisible by remember { mutableStateOf(false) }
 
     val latestPlayerState by rememberUpdatedState(playerState)
+    val latestZoomState by rememberUpdatedState(zoomState)
+    val latestActiveSheet by rememberUpdatedState(activeSheet)
+    val latestIsCasting by rememberUpdatedState(castState.isConnected)
     val latestOnResolutionDetected by rememberUpdatedState(onResolutionDetected)
     val latestOnStreamStartedSuccessfully by rememberUpdatedState(onStreamStartedSuccessfully)
     val latestOnStreamFailed by rememberUpdatedState(onStreamFailed)
+
+    // Reset manual zoom cleanly when switching channels
+    LaunchedEffect(playerState.channel.channelKey) {
+        zoomState = VideoZoomState()
+        zoomHudVisible = false
+    }
+
+    // Brief floating zoom HUD while pinching, double-tapping, or adjusting zoom
+    LaunchedEffect(zoomHudTick) {
+        if (zoomHudTick > 0) {
+            zoomHudVisible = true
+            delay(1400)
+            zoomHudVisible = false
+        }
+    }
 
     val controller = remember(context) {
         PlayerController(
@@ -292,6 +326,8 @@ fun PlayerScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .clipToBounds()
+            .onSizeChanged { containerSize = it }
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
@@ -360,7 +396,7 @@ fun PlayerScreen(
                     else -> false
                 }
             }
-            .pointerInput(activeSheet) {
+            .pointerInput(activeSheet, castState.isConnected) {
                 detectTapGestures(
                     onTap = {
                         if (activeSheet != PlayerOverlaySheet.NONE) {
@@ -368,28 +404,95 @@ fun PlayerScreen(
                         } else {
                             controlsVisible = !controlsVisible
                         }
+                    },
+                    onDoubleTap = { tapOffset ->
+                        if (activeSheet == PlayerOverlaySheet.NONE && !castState.isConnected &&
+                            containerSize.width > 0 && containerSize.height > 0
+                        ) {
+                            zoomState = toggleDoubleTapZoom(
+                                current = latestZoomState,
+                                tapX = tapOffset.x,
+                                tapY = tapOffset.y,
+                                containerWidth = containerSize.width.toFloat(),
+                                containerHeight = containerSize.height.toFloat()
+                            )
+                            zoomHudTick++
+                        }
                     }
                 )
             }
             .pointerInput(playerState.playlist.size) {
-                detectHorizontalDragGestures(
-                    onDragStart = { swipeAccumulator = 0f },
-                    onHorizontalDrag = { _, dragAmount -> swipeAccumulator += dragAmount },
-                    onDragEnd = {
-                        if (activeSheet == PlayerOverlaySheet.NONE) {
-                            if (swipeAccumulator > 140f) onSwitchChannel(-1)
-                            else if (swipeAccumulator < -140f) onSwitchChannel(1)
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var totalDragX = 0f
+                    var totalDragY = 0f
+                    var didZoomOrPan = false
+                    var sawMultiTouch = false
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount == 0) break
+                        if (latestActiveSheet != PlayerOverlaySheet.NONE || latestIsCasting) continue
+
+                        if (pressedCount >= 2) {
+                            sawMultiTouch = true
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            if (containerSize.width > 0 && containerSize.height > 0 &&
+                                (zoomChange != 1f || panChange != Offset.Zero)
+                            ) {
+                                zoomState = applyZoomChange(
+                                    current = latestZoomState,
+                                    zoomFactor = zoomChange,
+                                    panX = panChange.x,
+                                    panY = panChange.y,
+                                    containerWidth = containerSize.width.toFloat(),
+                                    containerHeight = containerSize.height.toFloat(),
+                                    centroidX = centroid.x,
+                                    centroidY = centroid.y
+                                )
+                                zoomHudTick++
+                                didZoomOrPan = true
+                                event.changes.forEach { it.consume() }
+                            }
+                        } else {
+                            val panChange = event.calculatePan()
+                            if (latestZoomState.isZoomed && !sawMultiTouch) {
+                                if (panChange != Offset.Zero && containerSize.width > 0 && containerSize.height > 0) {
+                                    zoomState = applyZoomChange(
+                                        current = latestZoomState,
+                                        zoomFactor = 1f,
+                                        panX = panChange.x,
+                                        panY = panChange.y,
+                                        containerWidth = containerSize.width.toFloat(),
+                                        containerHeight = containerSize.height.toFloat()
+                                    )
+                                    didZoomOrPan = true
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } else if (!sawMultiTouch) {
+                                totalDragX += panChange.x
+                                totalDragY += panChange.y
+                            }
                         }
-                        swipeAccumulator = 0f
                     }
-                )
+
+                    if (!didZoomOrPan && !sawMultiTouch && latestActiveSheet == PlayerOverlaySheet.NONE &&
+                        !latestIsCasting && !latestZoomState.isZoomed &&
+                        abs(totalDragX) > 140f && abs(totalDragX) > abs(totalDragY) * 1.35f
+                    ) {
+                        if (totalDragX > 0f) onSwitchChannel(-1) else onSwitchChannel(1)
+                    }
+                }
             }
             .testTag("player_root")
     ) {
-        // Real Media3 ExoPlayer video surface
+        // Real Media3 ExoPlayer video surface (TextureView-backed for smooth hardware zoom & clipping)
         AndroidView(
             factory = { ctx ->
-                PlayerView(ctx).apply {
+                (LayoutInflater.from(ctx).inflate(R.layout.view_player_texture, null) as PlayerView).apply {
                     player = controller.exoPlayer
                     useController = false
                     layoutParams = FrameLayout.LayoutParams(
@@ -409,8 +512,29 @@ fun PlayerScreen(
                     AspectRatioMode.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
                 }
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .graphicsLayer {
+                    scaleX = zoomState.scale
+                    scaleY = zoomState.scale
+                    translationX = zoomState.offsetX
+                    translationY = zoomState.offsetY
+                }
         )
+
+        // Floating VLC/MX-style Zoom HUD badge shown briefly during pinch, double-tap, or stepper zoom
+        AnimatedVisibility(
+            visible = zoomHudVisible && !castState.isConnected && activeSheet == PlayerOverlaySheet.NONE,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 74.dp)
+        ) {
+            ZoomHudPill(scale = zoomState.scale)
+        }
 
         // Active Cast-to-TV remote controller overlay when casting from mobile
         if (castState.isConnected && castManager != null) {
@@ -846,6 +970,20 @@ fun PlayerScreen(
                                     onClick = { activeSheet = PlayerOverlaySheet.EPG }
                                 )
                             }
+                            PlayerFocusPill(
+                                icon = Icons.Rounded.ZoomIn,
+                                iconContentDescription = "Manual video zoom: ${formatZoomLabel(zoomState.scale)}",
+                                label = if (zoomState.isZoomed) formatZoomLabel(zoomState.scale) else "Zoom",
+                                containerColor = if (zoomState.isZoomed) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
+                                } else {
+                                    Color.White.copy(alpha = 0.14f)
+                                },
+                                contentColor = if (zoomState.isZoomed) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                accentColor = MaterialTheme.colorScheme.primary,
+                                onClick = { activeSheet = PlayerOverlaySheet.ZOOM },
+                                testTag = "player_zoom_button"
+                            )
                             PlayerFocusIconButton(
                                 icon = Icons.Rounded.AspectRatio,
                                 contentDescription = "Aspect ratio: ${aspectRatioMode.label}",
@@ -875,6 +1013,7 @@ fun PlayerScreen(
                     PlayerOverlaySheet.CHANNELS -> "Channels (${playerState.playlist.size})"
                     PlayerOverlaySheet.STREAMS -> "Stream Sources (${playerState.playableStreams.size})"
                     PlayerOverlaySheet.RESOLUTION -> "Select Resolution"
+                    PlayerOverlaySheet.ZOOM -> "Zoom & Screen Fit"
                     PlayerOverlaySheet.AUDIO -> "Audio Language"
                     PlayerOverlaySheet.SUBTITLES -> "Subtitles"
                     PlayerOverlaySheet.EPG -> "Programme Guide"
@@ -1199,6 +1338,39 @@ fun PlayerScreen(
                                 }
                             }
                         }
+                    }
+
+                    PlayerOverlaySheet.ZOOM -> {
+                        ZoomDrawerContent(
+                            zoomState = zoomState,
+                            aspectRatioMode = aspectRatioMode,
+                            onSetZoom = { target ->
+                                zoomState = setAbsoluteZoom(
+                                    current = zoomState,
+                                    targetScale = target,
+                                    containerWidth = containerSize.width.toFloat(),
+                                    containerHeight = containerSize.height.toFloat()
+                                )
+                                zoomHudTick++
+                            },
+                            onResetZoom = {
+                                zoomState = VideoZoomState()
+                                zoomHudTick++
+                            },
+                            onPan = { dx, dy ->
+                                zoomState = nudgeZoomPan(
+                                    current = zoomState,
+                                    dxFraction = dx,
+                                    dyFraction = dy,
+                                    containerWidth = containerSize.width.toFloat(),
+                                    containerHeight = containerSize.height.toFloat()
+                                )
+                            },
+                            onCenterPan = {
+                                zoomState = zoomState.copy(offsetX = 0f, offsetY = 0f)
+                            },
+                            onAspectRatioChange = onAspectRatioChange
+                        )
                     }
 
                     PlayerOverlaySheet.AUDIO -> {
