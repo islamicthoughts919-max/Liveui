@@ -35,8 +35,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -380,14 +386,20 @@ private fun ContinueWatchingHero(
     onPlay: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var isFocused by remember { mutableStateOf(false) }
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .onFocusChanged { isFocused = it.isFocused }
             .clickable(onClick = onPlay)
             .testTag("continue_watching_hero"),
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        border = BorderStroke(
+            if (isFocused) 2.5.dp else 1.dp,
+            if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        )
     ) {
         Box(
             modifier = Modifier
@@ -462,14 +474,20 @@ private fun ReviewRequiredBanner(
     onOpenReview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var isFocused by remember { mutableStateOf(false) }
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .onFocusChanged { isFocused = it.isFocused }
             .clickable(onClick = onOpenReview)
             .testTag("review_required_banner"),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
+        border = BorderStroke(
+            if (isFocused) 2.5.dp else 1.dp,
+            if (isFocused) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+        )
     ) {
         Row(
             modifier = Modifier
@@ -526,7 +544,11 @@ private fun ChannelHorizontalShelf(
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        items(channels, key = { it.channelKey }) { channel ->
+        items(
+            items = channels,
+            key = { it.channelKey },
+            contentType = { "channel_card" }
+        ) { channel ->
             ChannelCard(
                 channel = channel,
                 onClick = { onPlayChannel(channel) },

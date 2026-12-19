@@ -109,63 +109,18 @@ data class LiveTvUiState(
     val hiddenCount: Int = 0,
     val preferences: UserPreferences = UserPreferences(),
     val isInitialLoaded: Boolean = false,
-    val loadError: String? = null
-) {
-    val favourites: List<ChannelEntity>
-        get() = channels.filter { it.isFavourite }
-
-    val indianChannels: List<ChannelEntity>
-        get() = channels.filter { it.isIndianChannel }
-            .sortedWith(compareByDescending<ChannelEntity> { it.sourceCount }.thenBy { it.name.lowercase() })
-
-    val recentlyWatched: List<ChannelEntity>
-        get() = channels.filter { it.lastWatchedAtMs != null }
-            .sortedByDescending { it.lastWatchedAtMs }
-            .take(20)
-
-    val reviewRequiredChannels: List<ChannelEntity>
-        get() = channels.filter { it.needsReview }
-            .sortedByDescending { it.isIndianChannel }
-
-    val hdChannels: List<ChannelEntity>
-        get() = channels.filter {
-            val q = it.effectiveQuality
-            q == "UHD / 4K" || q == "FHD" || q == "HD"
-        }
-
-    val fhdChannels: List<ChannelEntity>
-        get() = channels.filter { it.effectiveQuality == "FHD" }
-
-    val sdChannels: List<ChannelEntity>
-        get() = channels.filter { it.effectiveQuality == "SD" }
-
-    val countryCounts: List<Pair<String, Int>>
-        get() = channels
-            .groupBy { it.effectiveCountry ?: ClassificationEngine.UNKNOWN }
-            .map { (k, v) -> k to v.size }
-            .sortedWith(
-                compareBy<Pair<String, Int>> {
-                    when (it.first) {
-                        "India" -> 0
-                        ClassificationEngine.UNKNOWN -> 2
-                        else -> 1
-                    }
-                }.thenByDescending { it.second }.thenBy { it.first }
-            )
-
-    val languageCounts: List<Pair<String, Int>>
-        get() = channels
-            .groupBy { it.effectiveLanguage ?: ClassificationEngine.UNKNOWN }
-            .map { (k, v) -> k to v.size }
-            .sortedWith(compareBy<Pair<String, Int>> { it.first == ClassificationEngine.UNKNOWN }.thenByDescending { it.second }.thenBy { it.first })
-
-    val genreCounts: List<Pair<String, Int>>
-        get() = channels
-            .flatMap { ch -> ch.effectiveGenres.map { g -> g to ch.channelKey } }
-            .groupBy { it.first }
-            .map { (g, list) -> g to list.map { it.second }.distinct().size }
-            .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
-}
+    val loadError: String? = null,
+    val favourites: List<ChannelEntity> = emptyList(),
+    val indianChannels: List<ChannelEntity> = emptyList(),
+    val recentlyWatched: List<ChannelEntity> = emptyList(),
+    val reviewRequiredChannels: List<ChannelEntity> = emptyList(),
+    val hdChannels: List<ChannelEntity> = emptyList(),
+    val fhdChannels: List<ChannelEntity> = emptyList(),
+    val sdChannels: List<ChannelEntity> = emptyList(),
+    val countryCounts: List<Pair<String, Int>> = emptyList(),
+    val languageCounts: List<Pair<String, Int>> = emptyList(),
+    val genreCounts: List<Pair<String, Int>> = emptyList()
+)
 
 private data class ExtraDbBundle(
     val removed: List<ChannelEntity>,
@@ -213,6 +168,49 @@ class LiveTvViewModel(
         bouquetLinks.forEach { link ->
             bouquetMap.getOrPut(link.bouquetKey) { mutableSetOf() }.add(link.channelKey)
         }
+        val favourites = filteredChannels.filter { it.isFavourite }
+        val indianChannels = filteredChannels
+            .filter { it.isIndianChannel }
+            .sortedWith(compareByDescending<ChannelEntity> { it.sourceCount }.thenBy { it.name.lowercase() })
+        val recentlyWatched = filteredChannels
+            .filter { it.lastWatchedAtMs != null }
+            .sortedByDescending { it.lastWatchedAtMs }
+            .take(20)
+        val reviewRequiredChannels = filteredChannels
+            .filter { it.needsReview }
+            .sortedByDescending { it.isIndianChannel }
+        val hdChannels = filteredChannels.filter {
+            val q = it.effectiveQuality
+            q == "UHD / 4K" || q == "FHD" || q == "HD"
+        }
+        val fhdChannels = filteredChannels.filter { it.effectiveQuality == "FHD" }
+        val sdChannels = filteredChannels.filter { it.effectiveQuality == "SD" }
+        val countryCounts = filteredChannels
+            .groupBy { it.effectiveCountry ?: ClassificationEngine.UNKNOWN }
+            .map { (k, v) -> k to v.size }
+            .sortedWith(
+                compareBy<Pair<String, Int>> {
+                    when (it.first) {
+                        "India" -> 0
+                        ClassificationEngine.UNKNOWN -> 2
+                        else -> 1
+                    }
+                }.thenByDescending { it.second }.thenBy { it.first }
+            )
+        val languageCounts = filteredChannels
+            .groupBy { it.effectiveLanguage ?: ClassificationEngine.UNKNOWN }
+            .map { (k, v) -> k to v.size }
+            .sortedWith(
+                compareBy<Pair<String, Int>> { it.first == ClassificationEngine.UNKNOWN }
+                    .thenByDescending { it.second }
+                    .thenBy { it.first }
+            )
+        val genreCounts = filteredChannels
+            .flatMap { ch -> ch.effectiveGenres.map { g -> g to ch.channelKey } }
+            .groupBy { it.first }
+            .map { (g, list) -> g to list.map { it.second }.distinct().size }
+            .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+
         LiveTvUiState(
             addons = addons,
             bouquets = bouquets,
@@ -222,7 +220,17 @@ class LiveTvViewModel(
             duplicateCandidates = candidates,
             hiddenCount = extra.hiddenCount,
             preferences = extra.prefs,
-            isInitialLoaded = true
+            isInitialLoaded = true,
+            favourites = favourites,
+            indianChannels = indianChannels,
+            recentlyWatched = recentlyWatched,
+            reviewRequiredChannels = reviewRequiredChannels,
+            hdChannels = hdChannels,
+            fhdChannels = fhdChannels,
+            sdChannels = sdChannels,
+            countryCounts = countryCounts,
+            languageCounts = languageCounts,
+            genreCounts = genreCounts
         )
     }
         .flowOn(Dispatchers.Default)

@@ -464,7 +464,11 @@ fun LiveTvScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(channels, key = { it.channelKey }) { channel ->
+                items(
+                    items = channels,
+                    key = { it.channelKey },
+                    contentType = { "channel_card" }
+                ) { channel ->
                     val isSelected = channel.channelKey in selectedKeys
                     ChannelCard(
                         channel = channel,

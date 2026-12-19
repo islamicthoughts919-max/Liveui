@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.RateReview
@@ -39,6 +41,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,11 +59,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.db.ChannelEntity
+import com.example.player.CastManager
+import com.example.ui.components.CastDialog
 import com.example.ui.components.ChannelActionsDialog
 import com.example.ui.components.DeleteChannelConfirmDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassPanel
 import com.example.ui.components.HiddenChannelsDialog
+import com.example.ui.components.LocalIsTv
 import com.example.ui.components.MobileBottomNavBar
 import com.example.ui.components.MobileDrawerContent
 import com.example.ui.components.TvNavigationRail
@@ -103,11 +110,20 @@ fun LiveTvApp(
     var actionTargetChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var deleteConfirmChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var showHiddenChannelsDialog by remember { mutableStateOf(false) }
+    var showCastDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val isTvDevice = remember(context) {
         val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
     }
+    val castManager = remember(context, isTvDevice) {
+        if (isTvDevice) null else CastManager(context)
+    }
+    DisposableEffect(castManager) {
+        onDispose { castManager?.release() }
+    }
+    val castState = castManager?.state?.collectAsStateWithLifecycle()?.value
+        ?: com.example.player.CastUiState()
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
@@ -165,23 +181,37 @@ fun LiveTvApp(
     // Full-screen built-in Media3 ExoPlayer overlays everything when a channel is active
     val playerSnapshot = activePlayer
     if (playerSnapshot != null) {
-        PlayerScreen(
-            playerState = playerSnapshot,
-            okHttpClient = okHttpClient,
-            aspectRatioMode = state.preferences.aspectRatioMode,
-            onAspectRatioChange = { viewModel.setAspectRatio(it) },
-            onToggleFavourite = { viewModel.toggleFavourite(it) },
-            onSwitchChannel = { viewModel.switchChannel(it) },
-            onSelectChannel = { viewModel.openChannel(it, playerSnapshot.playlist) },
-            onSelectStream = { viewModel.selectStream(it) },
-            onRetry = { viewModel.retryCurrentChannel() },
-            onResolutionDetected = { key, q, res -> viewModel.onResolutionDetected(key, q, res) },
-            onStreamStartedSuccessfully = { key, stream -> viewModel.onStreamStartedSuccessfully(key, stream) },
-            onStreamFailed = { key, reason -> viewModel.onStreamPlaybackFailed(key, reason) },
-            onEditClassification = { editingChannel = it },
-            onChannelOptions = { actionTargetChannel = it },
-            onClose = { viewModel.closePlayer() }
-        )
+        CompositionLocalProvider(LocalIsTv provides isTvDevice) {
+            PlayerScreen(
+                playerState = playerSnapshot,
+                okHttpClient = okHttpClient,
+                aspectRatioMode = state.preferences.aspectRatioMode,
+                onAspectRatioChange = { viewModel.setAspectRatio(it) },
+                onToggleFavourite = { viewModel.toggleFavourite(it) },
+                onSwitchChannel = { viewModel.switchChannel(it) },
+                onSelectChannel = { viewModel.openChannel(it, playerSnapshot.playlist) },
+                onSelectStream = { viewModel.selectStream(it) },
+                onRetry = { viewModel.retryCurrentChannel() },
+                onResolutionDetected = { key, q, res -> viewModel.onResolutionDetected(key, q, res) },
+                onStreamStartedSuccessfully = { key, stream -> viewModel.onStreamStartedSuccessfully(key, stream) },
+                onStreamFailed = { key, reason -> viewModel.onStreamPlaybackFailed(key, reason) },
+                onEditClassification = { editingChannel = it },
+                onChannelOptions = { actionTargetChannel = it },
+                castManager = castManager,
+                castState = castState,
+                onOpenCastDialog = { showCastDialog = true },
+                onClose = { viewModel.closePlayer() }
+            )
+            if (showCastDialog && castManager != null) {
+                CastDialog(
+                    castManager = castManager,
+                    castState = castState,
+                    currentChannel = playerSnapshot.channel,
+                    currentStream = playerSnapshot.selectedStream,
+                    onDismiss = { showCastDialog = false }
+                )
+            }
+        }
         editingChannel?.let { ch ->
             ChannelClassificationDialog(
                 channel = ch,
@@ -236,6 +266,7 @@ fun LiveTvApp(
         currentDestination = AppDestination.HOME
     }
 
+    CompositionLocalProvider(LocalIsTv provides isTvDevice) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -244,12 +275,7 @@ fun LiveTvApp(
         val useSideRail = isTvDevice || maxWidth >= 780.dp
         val drawerState = rememberDrawerState(DrawerValue.Closed)
 
-        val mainContent: @Composable () -> Unit = {
-            AnimatedContent(
-                targetState = currentDestination,
-                label = "destinationTransition",
-                modifier = Modifier.fillMaxSize()
-            ) { dest ->
+        val renderDestination: @Composable (AppDestination) -> Unit = { dest ->
                 when (dest) {
                     AppDestination.HOME -> HomeScreen(
                         state = state,
@@ -496,6 +522,22 @@ fun LiveTvApp(
                         onResetAllData = { viewModel.resetAllAppData() }
                     )
                 }
+        }
+
+        val mainContent: @Composable () -> Unit = {
+            if (isTvDevice) {
+                // Skip cross-fade animation on TV so switching tabs doesn't render two grids at once
+                Box(modifier = Modifier.fillMaxSize()) {
+                    renderDestination(currentDestination)
+                }
+            } else {
+                AnimatedContent(
+                    targetState = currentDestination,
+                    label = "destinationTransition",
+                    modifier = Modifier.fillMaxSize()
+                ) { dest ->
+                    renderDestination(dest)
+                }
             }
         }
 
@@ -581,6 +623,18 @@ fun LiveTvApp(
                                 }
                             },
                             actions = {
+                                if (!isTvDevice && castManager != null) {
+                                    IconButton(
+                                        onClick = { showCastDialog = true },
+                                        modifier = Modifier.testTag("topbar_cast_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (castState.isConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                                            contentDescription = if (castState.isConnected) "Cast connected to TV" else "Cast to TV",
+                                            tint = if (castState.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                                 if (state.reviewRequiredChannels.isNotEmpty() && currentDestination != AppDestination.REVIEW) {
                                     IconButton(
                                         onClick = { currentDestination = AppDestination.REVIEW },
@@ -700,5 +754,16 @@ fun LiveTvApp(
                 showHiddenChannelsDialog = false
             }
         )
+    }
+
+    if (showCastDialog && castManager != null) {
+        CastDialog(
+            castManager = castManager,
+            castState = castState,
+            currentChannel = null,
+            currentStream = null,
+            onDismiss = { showCastDialog = false }
+        )
+    }
     }
 }

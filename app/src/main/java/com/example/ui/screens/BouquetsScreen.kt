@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -97,7 +96,11 @@ fun BouquetsScreen(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            itemsIndexed(bouquets, key = { _, b -> b.bouquetKey }) { index, bouquet ->
+            itemsIndexed(
+                items = bouquets,
+                key = { _, b -> b.bouquetKey },
+                contentType = { _, _ -> "bouquet_row" }
+            ) { index, bouquet ->
                 BouquetRow(
                     number = index + 1,
                     bouquet = bouquet,
@@ -169,9 +172,8 @@ private fun BouquetRow(
             .height(58.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
-            .border(if (focused || selected) 1.5.dp else 0.dp, border, RoundedCornerShape(14.dp))
+            .border(if (focused || selected) 2.dp else 0.dp, border, RoundedCornerShape(14.dp))
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp)
             .testTag("bouquet_row_${bouquet.orderIndex}"),

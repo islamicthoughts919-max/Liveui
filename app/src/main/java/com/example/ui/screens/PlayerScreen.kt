@@ -12,7 +12,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -46,6 +48,8 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -75,6 +79,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -83,6 +88,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
@@ -103,12 +109,19 @@ import com.example.data.db.ChannelEntity
 import com.example.data.db.ProgrammeEntity
 import com.example.data.network.StremioStream
 import com.example.data.prefs.AspectRatioMode
+import com.example.player.CastManager
+import com.example.player.CastUiState
 import com.example.player.PlayerController
 import com.example.ui.ActivePlayerState
+import com.example.ui.components.ActiveCastOverlay
 import com.example.ui.components.ChannelLogoBox
 import com.example.ui.components.GlassPanel
 import com.example.ui.components.LiveBadge
+import com.example.ui.components.LocalIsTv
 import com.example.ui.components.MetadataPill
+import com.example.ui.components.PlayerDrawerItemSurface
+import com.example.ui.components.PlayerFocusIconButton
+import com.example.ui.components.PlayerFocusPill
 import com.example.ui.components.QualityBadge
 import com.example.ui.theme.LiveCrimson
 import kotlinx.coroutines.delay
@@ -144,17 +157,26 @@ fun PlayerScreen(
     onStreamFailed: (channelKey: String, reason: String) -> Unit,
     onEditClassification: (ChannelEntity) -> Unit = {},
     onChannelOptions: (ChannelEntity) -> Unit = {},
+    castManager: CastManager? = null,
+    castState: CastUiState = CastUiState(),
+    onOpenCastDialog: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val focusRequester = remember { FocusRequester() }
+    val isTv = LocalIsTv.current
+    val rootFocusRequester = remember { FocusRequester() }
+    val playPauseFocusRequester = remember { FocusRequester() }
+    val drawerCloseFocusRequester = remember { FocusRequester() }
+    val errorRetryFocusRequester = remember { FocusRequester() }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var activeSheet by remember { mutableStateOf(PlayerOverlaySheet.NONE) }
     var isLandscapeForced by remember { mutableStateOf(false) }
     var swipeAccumulator by remember { mutableFloatStateOf(0f) }
+    var interactionTick by remember { mutableIntStateOf(0) }
+    var playPauseFocused by remember { mutableStateOf(false) }
 
     val controller = remember(context) {
         PlayerController(
@@ -187,35 +209,53 @@ fun PlayerScreen(
         }
     }
 
-    // Play selected stream when resolved or switched
-    LaunchedEffect(playerState.selectedStream?.url, playerState.selectedStream?.index) {
+    // Play locally OR cast to connected TV when stream changes or Cast connects/disconnects
+    LaunchedEffect(castState.isConnected, playerState.selectedStream?.url, playerState.selectedStream?.index) {
         val stream = playerState.selectedStream
         if (stream != null) {
-            controller.playStream(stream)
+            if (castState.isConnected && castManager != null) {
+                controller.stop()
+                if (castState.activeStreamUrl != stream.url) {
+                    castManager.castStream(playerState.channel, stream)
+                }
+            } else {
+                controller.playStream(stream)
+            }
         } else {
             controller.stop()
         }
     }
 
-    // Auto-hide controls after 5s while playing smoothly
-    LaunchedEffect(controlsVisible, playback.isPlaying, activeSheet) {
+    // Auto-hide controls after 5s while playing smoothly; resets on every remote/key interaction
+    LaunchedEffect(controlsVisible, playback.isPlaying, activeSheet, interactionTick, castState.isConnected) {
         if (controlsVisible && playback.isPlaying && activeSheet == PlayerOverlaySheet.NONE &&
-            playback.errorMessage == null && playerState.resolutionError == null
+            playback.errorMessage == null && playerState.resolutionError == null && !castState.isConnected
         ) {
             delay(5000)
             controlsVisible = false
         }
     }
 
-    // Ensure D-pad events reach the player root immediately
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+    val errorText = playerState.resolutionError ?: playback.errorMessage
+
+    // Deterministic focus handoff between hidden player root, controls overlay, drawers, and error card
+    LaunchedEffect(controlsVisible, activeSheet, errorText != null, playerState.isResolving, castState.isConnected) {
+        if (castState.isConnected) return@LaunchedEffect
+        delay(60)
+        when {
+            activeSheet != PlayerOverlaySheet.NONE -> runCatching { drawerCloseFocusRequester.requestFocus() }
+            errorText != null && !playerState.isResolving -> runCatching { errorRetryFocusRequester.requestFocus() }
+            controlsVisible -> runCatching { playPauseFocusRequester.requestFocus() }
+            else -> runCatching { rootFocusRequester.requestFocus() }
+        }
     }
 
     // Back closes overlay sheets first before exiting player
     BackHandler {
         if (activeSheet != PlayerOverlaySheet.NONE) {
             activeSheet = PlayerOverlaySheet.NONE
+            controlsVisible = true
+            interactionTick++
         } else {
             onClose()
         }
@@ -233,43 +273,69 @@ fun PlayerScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusRequester(focusRequester)
+            .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (controlsVisible) {
+                    interactionTick++
+                }
                 when (keyEvent.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_CHANNEL_UP -> {
                         onSwitchChannel(-1)
                         controlsVisible = true
+                        interactionTick++
                         true
                     }
                     KeyEvent.KEYCODE_CHANNEL_DOWN -> {
                         onSwitchChannel(1)
                         controlsVisible = true
+                        interactionTick++
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_UP -> {
-                        if (!controlsVisible && activeSheet == PlayerOverlaySheet.NONE) {
+                        if (!controlsVisible && activeSheet == PlayerOverlaySheet.NONE && !castState.isConnected) {
                             onSwitchChannel(-1)
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (!controlsVisible && activeSheet == PlayerOverlaySheet.NONE) {
+                        if (!controlsVisible && activeSheet == PlayerOverlaySheet.NONE && !castState.isConnected) {
                             onSwitchChannel(1)
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER,
-                    KeyEvent.KEYCODE_ENTER -> {
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_MENU,
+                    KeyEvent.KEYCODE_INFO -> {
                         if (!controlsVisible && activeSheet == PlayerOverlaySheet.NONE) {
                             controlsVisible = true
+                            interactionTick++
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        controller.togglePlayPause()
+                        if (castState.isConnected) castManager?.toggleRemotePlayPause()
+                        else controller.togglePlayPause()
                         controlsVisible = true
+                        interactionTick++
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        if (castState.isConnected) castManager?.toggleRemotePlayPause()
+                        else if (!playback.isPlaying) controller.togglePlayPause()
+                        controlsVisible = true
+                        interactionTick++
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                        if (castState.isConnected) castManager?.toggleRemotePlayPause()
+                        else if (playback.isPlaying) controller.togglePlayPause()
+                        controlsVisible = true
+                        interactionTick++
                         true
                     }
                     else -> false
@@ -327,8 +393,23 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
+        // Active Cast-to-TV remote controller overlay when casting from mobile
+        if (castState.isConnected && castManager != null) {
+            ActiveCastOverlay(
+                castState = castState,
+                channelName = playerState.channel.name,
+                onTogglePlayPause = { castManager.toggleRemotePlayPause() },
+                onToggleMute = { castManager.toggleRemoteMute() },
+                onStop = { castManager.stopRemotePlayback() },
+                onSwitchChannel = onSwitchChannel,
+                onOpenCastSheet = onOpenCastDialog,
+                onDisconnect = { castManager.disconnect() },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         // Loading / Buffering indicator
-        if (playerState.isResolving || (playback.isBuffering && playback.errorMessage == null && playerState.resolutionError == null)) {
+        if (!castState.isConnected && (playerState.isResolving || (playback.isBuffering && playback.errorMessage == null && playerState.resolutionError == null))) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -348,8 +429,7 @@ fun PlayerScreen(
         }
 
         // Error overlay with Retry + Stream Switch (when multiple sources exist)
-        val errorText = playerState.resolutionError ?: playback.errorMessage
-        if (errorText != null && !playerState.isResolving) {
+        if (!castState.isConnected && errorText != null && !playerState.isResolving) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -390,7 +470,10 @@ fun PlayerScreen(
                                     if (stream != null) controller.playStream(stream)
                                     else onRetry()
                                 },
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .focusRequester(errorRetryFocusRequester)
                             ) {
                                 Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -399,7 +482,8 @@ fun PlayerScreen(
                             if (playerState.playableStreams.size > 1) {
                                 OutlinedButton(
                                     onClick = { activeSheet = PlayerOverlaySheet.STREAMS },
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.height(48.dp)
                                 ) {
                                     Text("Switch Stream (${playerState.playableStreams.size})")
                                 }
@@ -410,9 +494,9 @@ fun PlayerScreen(
             }
         }
 
-        // Controls overlay
+        // Controls overlay (hidden while a side drawer is open so TV D-pad stays strictly inside the drawer)
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = controlsVisible && activeSheet == PlayerOverlaySheet.NONE && !castState.isConnected,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -439,16 +523,12 @@ fun PlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    IconButton(
+                    PlayerFocusIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
                         onClick = onClose,
-                        modifier = Modifier.testTag("player_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White
-                        )
-                    }
+                        testTag = "player_back_button"
+                    )
                     ChannelLogoBox(
                         channelName = playerState.channel.name,
                         logoUrl = playerState.channel.logoUrl,
@@ -489,47 +569,45 @@ fun PlayerScreen(
                             }
                         }
                     }
-                    IconButton(
+                    if (!isTv && castManager != null) {
+                        PlayerFocusIconButton(
+                            icon = if (castState.isConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                            contentDescription = if (castState.isConnected) "Cast connected" else "Cast to TV",
+                            tint = if (castState.isConnected) MaterialTheme.colorScheme.primary else Color.White,
+                            onClick = onOpenCastDialog,
+                            testTag = "player_cast_button"
+                        )
+                    }
+                    PlayerFocusIconButton(
+                        icon = Icons.Rounded.Edit,
+                        contentDescription = "Edit channel details",
                         onClick = { onEditClassification(playerState.channel) },
-                        modifier = Modifier.testTag("player_edit_classification_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Edit channel details",
-                            tint = Color.White
-                        )
-                    }
-                    IconButton(onClick = { onToggleFavourite(playerState.channel) }) {
-                        Icon(
-                            imageVector = if (playerState.channel.isFavourite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = "Toggle favourite",
-                            tint = if (playerState.channel.isFavourite) LiveCrimson else Color.White
-                        )
-                    }
-                    IconButton(
+                        testTag = "player_edit_classification_button"
+                    )
+                    PlayerFocusIconButton(
+                        icon = if (playerState.channel.isFavourite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = "Toggle favourite",
+                        tint = if (playerState.channel.isFavourite) LiveCrimson else Color.White,
+                        onClick = { onToggleFavourite(playerState.channel) }
+                    )
+                    PlayerFocusIconButton(
+                        icon = Icons.Rounded.MoreVert,
+                        contentDescription = "More channel options (hide or delete)",
                         onClick = { onChannelOptions(playerState.channel) },
-                        modifier = Modifier.testTag("player_channel_options_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "More channel options (hide or delete)",
-                            tint = Color.White
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            isLandscapeForced = !isLandscapeForced
-                            (context as? Activity)?.requestedOrientation = if (isLandscapeForced) {
-                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            } else {
-                                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ScreenRotation,
+                        testTag = "player_channel_options_button"
+                    )
+                    if (!isTv) {
+                        PlayerFocusIconButton(
+                            icon = Icons.Rounded.ScreenRotation,
                             contentDescription = "Toggle landscape orientation",
-                            tint = Color.White
+                            onClick = {
+                                isLandscapeForced = !isLandscapeForced
+                                (context as? Activity)?.requestedOrientation = if (isLandscapeForced) {
+                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                } else {
+                                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                }
+                            }
                         )
                     }
                 }
@@ -562,33 +640,46 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            IconButton(
-                                onClick = { onSwitchChannel(-1) },
-                                modifier = Modifier.testTag("player_prev_channel")
-                            ) {
-                                Icon(Icons.Rounded.SkipPrevious, "Previous channel", tint = Color.White)
-                            }
+                            PlayerFocusIconButton(
+                                icon = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Previous channel",
+                                onClick = {
+                                    interactionTick++
+                                    onSwitchChannel(-1)
+                                },
+                                testTag = "player_prev_channel"
+                            )
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.primary,
+                                border = if (playPauseFocused) BorderStroke(3.dp, Color.White) else null,
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .clickable { controller.togglePlayPause() }
+                                    .size(50.dp)
+                                    .clip(CircleShape)
+                                    .focusRequester(playPauseFocusRequester)
+                                    .onFocusChanged { playPauseFocused = it.isFocused }
+                                    .clickable {
+                                        interactionTick++
+                                        controller.togglePlayPause()
+                                    }
                                     .testTag("player_play_pause")
                             ) {
                                 Icon(
                                     imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (playback.isPlaying) "Pause" else "Play",
                                     tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.padding(10.dp)
+                                    modifier = Modifier.padding(11.dp)
                                 )
                             }
-                            IconButton(
-                                onClick = { onSwitchChannel(1) },
-                                modifier = Modifier.testTag("player_next_channel")
-                            ) {
-                                Icon(Icons.Rounded.SkipNext, "Next channel", tint = Color.White)
-                            }
+                            PlayerFocusIconButton(
+                                icon = Icons.Rounded.SkipNext,
+                                contentDescription = "Next channel",
+                                onClick = {
+                                    interactionTick++
+                                    onSwitchChannel(1)
+                                },
+                                testTag = "player_next_channel"
+                            )
                         }
 
                         // Scrollable utility buttons with Resolution, Audio Language & Sources pills
@@ -637,66 +728,30 @@ fun PlayerScreen(
                                         ?: playback.detectedQualityLabel
                                         ?: "Auto"
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(99.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .clickable { activeSheet = PlayerOverlaySheet.RESOLUTION }
-                                        .testTag("player_resolution_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.HighQuality,
-                                            contentDescription = "Select resolution",
-                                            tint = MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = resLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
+                                PlayerFocusPill(
+                                    icon = Icons.Rounded.HighQuality,
+                                    iconContentDescription = "Select resolution",
+                                    label = resLabel,
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    accentColor = MaterialTheme.colorScheme.secondary,
+                                    onClick = { activeSheet = PlayerOverlaySheet.RESOLUTION },
+                                    testTag = "player_resolution_button"
+                                )
                             }
                             if (playback.audioTracks.size > 1) {
                                 val activeAudio = playback.audioTracks.firstOrNull { it.isSelected }
                                 val audioLabel = activeAudio?.label?.take(12) ?: "Audio"
-                                Surface(
-                                    shape = RoundedCornerShape(99.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.9f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .clickable { activeSheet = PlayerOverlaySheet.AUDIO }
-                                        .testTag("player_audio_language_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Audiotrack,
-                                            contentDescription = "Change audio language",
-                                            tint = MaterialTheme.colorScheme.tertiary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = audioLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
+                                PlayerFocusPill(
+                                    icon = Icons.Rounded.Audiotrack,
+                                    iconContentDescription = "Change audio language",
+                                    label = audioLabel,
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.9f),
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    accentColor = MaterialTheme.colorScheme.tertiary,
+                                    onClick = { activeSheet = PlayerOverlaySheet.AUDIO },
+                                    testTag = "player_audio_language_button"
+                                )
                             }
                             if (playerState.playableStreams.isNotEmpty()) {
                                 val selectedIdx = playerState.playableStreams.indexOfFirst {
@@ -707,72 +762,62 @@ fun PlayerScreen(
                                 } else {
                                     "Sources"
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(99.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .clickable { activeSheet = PlayerOverlaySheet.STREAMS }
-                                        .testTag("player_streams_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Tune,
-                                            contentDescription = "Change stream source",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = srcLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                            IconButton(onClick = { controller.toggleMute() }) {
-                                Icon(
-                                    imageVector = if (playback.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = "Mute",
-                                    tint = Color.White
+                                PlayerFocusPill(
+                                    icon = Icons.Rounded.Tune,
+                                    iconContentDescription = "Change stream source",
+                                    label = srcLabel,
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                    onClick = { activeSheet = PlayerOverlaySheet.STREAMS },
+                                    testTag = "player_streams_button"
                                 )
                             }
-                            Slider(
-                                value = if (playback.isMuted) 0f else playback.volume,
-                                onValueChange = { controller.setVolume(it) },
-                                modifier = Modifier.width(80.dp)
-                            )
-                            if (playback.subtitleTracks.isNotEmpty()) {
-                                IconButton(onClick = { activeSheet = PlayerOverlaySheet.SUBTITLES }) {
-                                    Icon(Icons.Rounded.Subtitles, "Subtitles", tint = Color.White)
+                            PlayerFocusIconButton(
+                                icon = if (playback.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = "Mute",
+                                onClick = {
+                                    interactionTick++
+                                    controller.toggleMute()
                                 }
+                            )
+                            if (!isTv) {
+                                Slider(
+                                    value = if (playback.isMuted) 0f else playback.volume,
+                                    onValueChange = { controller.setVolume(it) },
+                                    modifier = Modifier.width(80.dp)
+                                )
+                            }
+                            if (playback.subtitleTracks.isNotEmpty()) {
+                                PlayerFocusIconButton(
+                                    icon = Icons.Rounded.Subtitles,
+                                    contentDescription = "Subtitles",
+                                    onClick = { activeSheet = PlayerOverlaySheet.SUBTITLES }
+                                )
                             }
                             if (playerState.upcomingProgrammes.isNotEmpty()) {
-                                IconButton(onClick = { activeSheet = PlayerOverlaySheet.EPG }) {
-                                    Icon(Icons.Rounded.Schedule, "Programme guide", tint = Color.White)
-                                }
+                                PlayerFocusIconButton(
+                                    icon = Icons.Rounded.Schedule,
+                                    contentDescription = "Programme guide",
+                                    onClick = { activeSheet = PlayerOverlaySheet.EPG }
+                                )
                             }
-                            IconButton(
+                            PlayerFocusIconButton(
+                                icon = Icons.Rounded.AspectRatio,
+                                contentDescription = "Aspect ratio: ${aspectRatioMode.label}",
                                 onClick = {
+                                    interactionTick++
                                     val modes = AspectRatioMode.entries
                                     val next = modes[(modes.indexOf(aspectRatioMode) + 1) % modes.size]
                                     onAspectRatioChange(next)
                                 }
-                            ) {
-                                Icon(Icons.Rounded.AspectRatio, "Aspect ratio: ${aspectRatioMode.label}", tint = Color.White)
-                            }
-                            IconButton(
+                            )
+                            PlayerFocusIconButton(
+                                icon = Icons.AutoMirrored.Rounded.List,
+                                contentDescription = "Channel list",
                                 onClick = { activeSheet = PlayerOverlaySheet.CHANNELS },
-                                modifier = Modifier.testTag("player_channel_list_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.List, "Channel list", tint = Color.White)
-                            }
+                                testTag = "player_channel_list_button"
+                            )
                         }
                     }
                 }
@@ -791,7 +836,12 @@ fun PlayerScreen(
                     PlayerOverlaySheet.EPG -> "Programme Guide"
                     PlayerOverlaySheet.NONE -> ""
                 },
-                onClose = { activeSheet = PlayerOverlaySheet.NONE },
+                closeFocusRequester = drawerCloseFocusRequester,
+                onClose = {
+                    activeSheet = PlayerOverlaySheet.NONE
+                    controlsVisible = true
+                    interactionTick++
+                },
                 modifier = Modifier.align(Alignment.CenterEnd)
             ) {
                 when (activeSheet) {
@@ -802,16 +852,12 @@ fun PlayerScreen(
                         ) {
                             items(playerState.playlist, key = { it.channelKey }) { ch ->
                                 val isCurrent = ch.channelKey == playerState.channel.channelKey
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onSelectChannel(ch)
-                                            activeSheet = PlayerOverlaySheet.NONE
-                                        }
+                                PlayerDrawerItemSurface(
+                                    selected = isCurrent,
+                                    onClick = {
+                                        onSelectChannel(ch)
+                                        activeSheet = PlayerOverlaySheet.NONE
+                                    }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(10.dp),
@@ -851,18 +897,13 @@ fun PlayerScreen(
                             items(playerState.playableStreams, key = { "stream_${it.index}_${it.url}" }) { stream ->
                                 val isSelected = playerState.selectedStream?.index == stream.index &&
                                     playerState.selectedStream?.url == stream.url
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceContainer,
-                                    border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onSelectStream(stream)
-                                            activeSheet = PlayerOverlaySheet.NONE
-                                        }
-                                        .testTag("stream_source_item_${stream.index}")
+                                PlayerDrawerItemSurface(
+                                    selected = isSelected,
+                                    onClick = {
+                                        onSelectStream(stream)
+                                        activeSheet = PlayerOverlaySheet.NONE
+                                    },
+                                    modifier = Modifier.testTag("stream_source_item_${stream.index}")
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(12.dp),
@@ -949,16 +990,13 @@ fun PlayerScreen(
                                     )
                                 }
                                 item {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (playback.isVideoAuto) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                controller.selectVideoTrack(null)
-                                                activeSheet = PlayerOverlaySheet.NONE
-                                            }
-                                            .testTag("resolution_option_auto")
+                                    PlayerDrawerItemSurface(
+                                        selected = playback.isVideoAuto,
+                                        onClick = {
+                                            controller.selectVideoTrack(null)
+                                            activeSheet = PlayerOverlaySheet.NONE
+                                        },
+                                        modifier = Modifier.testTag("resolution_option_auto")
                                     ) {
                                         Text(
                                             text = "Auto (Adaptive)" + (playback.detectedQualityLabel?.let { " • $it" } ?: ""),
@@ -969,17 +1007,13 @@ fun PlayerScreen(
                                 }
                                 items(playback.videoTracks, key = { it.id }) { vt ->
                                     val selected = !playback.isVideoAuto && vt.isSelected
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                controller.selectVideoTrack(vt)
-                                                activeSheet = PlayerOverlaySheet.NONE
-                                            }
-                                            .testTag("resolution_option_${vt.height}p")
+                                    PlayerDrawerItemSurface(
+                                        selected = selected,
+                                        onClick = {
+                                            controller.selectVideoTrack(vt)
+                                            activeSheet = PlayerOverlaySheet.NONE
+                                        },
+                                        modifier = Modifier.testTag("resolution_option_${vt.height}p")
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(14.dp),
@@ -1015,17 +1049,13 @@ fun PlayerScreen(
                                 items(qualityVariants, key = { "qv_${it.qualityBadge}_${it.url}" }) { stream ->
                                     val isCurrent = playerState.selectedStream?.url == stream.url &&
                                         playerState.selectedStream?.index == stream.index
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        border = if (isCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                onSelectStream(stream)
-                                                activeSheet = PlayerOverlaySheet.NONE
-                                            }
-                                            .testTag("quality_feed_${stream.qualityBadge}")
+                                    PlayerDrawerItemSurface(
+                                        selected = isCurrent,
+                                        onClick = {
+                                            onSelectStream(stream)
+                                            activeSheet = PlayerOverlaySheet.NONE
+                                        },
+                                        modifier = Modifier.testTag("quality_feed_${stream.qualityBadge}")
                                     ) {
                                         Column(
                                             modifier = Modifier.padding(12.dp),
@@ -1072,17 +1102,13 @@ fun PlayerScreen(
                                 }
                                 items(siblingEditions, key = { "sib_${it.channelKey}" }) { ch ->
                                     val isCurrent = ch.channelKey == playerState.channel.channelKey
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        border = if (isCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                if (!isCurrent) onSelectChannel(ch)
-                                                activeSheet = PlayerOverlaySheet.NONE
-                                            }
-                                            .testTag("sibling_edition_${ch.originalId}")
+                                    PlayerDrawerItemSurface(
+                                        selected = isCurrent,
+                                        onClick = {
+                                            if (!isCurrent) onSelectChannel(ch)
+                                            activeSheet = PlayerOverlaySheet.NONE
+                                        },
+                                        modifier = Modifier.testTag("sibling_edition_${ch.originalId}")
                                     ) {
                                         Column(
                                             modifier = Modifier.padding(12.dp),
@@ -1119,15 +1145,12 @@ fun PlayerScreen(
                     PlayerOverlaySheet.AUDIO -> {
                         LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(playback.audioTracks, key = { it.id }) { opt ->
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (opt.isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            controller.selectAudioTrack(opt)
-                                            activeSheet = PlayerOverlaySheet.NONE
-                                        }
+                                PlayerDrawerItemSurface(
+                                    selected = opt.isSelected,
+                                    onClick = {
+                                        controller.selectAudioTrack(opt)
+                                        activeSheet = PlayerOverlaySheet.NONE
+                                    }
                                 ) {
                                     Text(opt.label, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
                                 }
@@ -1138,29 +1161,23 @@ fun PlayerScreen(
                     PlayerOverlaySheet.SUBTITLES -> {
                         LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             item {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (playback.subtitlesDisabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            controller.selectSubtitleTrack(null)
-                                            activeSheet = PlayerOverlaySheet.NONE
-                                        }
+                                PlayerDrawerItemSurface(
+                                    selected = playback.subtitlesDisabled,
+                                    onClick = {
+                                        controller.selectSubtitleTrack(null)
+                                        activeSheet = PlayerOverlaySheet.NONE
+                                    }
                                 ) {
                                     Text("Off", modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
                             items(playback.subtitleTracks, key = { it.id }) { opt ->
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (opt.isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            controller.selectSubtitleTrack(opt)
-                                            activeSheet = PlayerOverlaySheet.NONE
-                                        }
+                                PlayerDrawerItemSurface(
+                                    selected = opt.isSelected,
+                                    onClick = {
+                                        controller.selectSubtitleTrack(opt)
+                                        activeSheet = PlayerOverlaySheet.NONE
+                                    }
                                 ) {
                                     Text(opt.label, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
                                 }
@@ -1266,6 +1283,7 @@ private fun ProgrammeStrip(
 @Composable
 private fun OverlayDrawer(
     title: String,
+    closeFocusRequester: FocusRequester,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
@@ -1273,8 +1291,9 @@ private fun OverlayDrawer(
     Surface(
         modifier = modifier
             .fillMaxHeight()
-            .width(320.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            .width(320.dp)
+            .focusGroup(),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
     ) {
         Column(
@@ -1290,10 +1309,15 @@ private fun OverlayDrawer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close overlay")
-                }
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                PlayerFocusIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Close overlay",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    onClick = onClose,
+                    modifier = Modifier.focusRequester(closeFocusRequester),
+                    testTag = "drawer_close_button"
+                )
             }
             content()
         }

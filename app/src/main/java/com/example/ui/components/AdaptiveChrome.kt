@@ -3,7 +3,6 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -208,12 +207,11 @@ private fun RailNavItem(
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .border(
-                width = if (focused) 1.5.dp else 0.dp,
+                width = if (focused) 2.dp else 0.dp,
                 color = if (focused) MaterialTheme.colorScheme.primary else Color.Transparent,
                 shape = RoundedCornerShape(12.dp)
             )
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp)
             .testTag(testTag),

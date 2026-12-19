@@ -9,7 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,14 +52,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.db.ChannelEntity
 import com.example.ui.theme.LiveCrimson
+
+/**
+ * True when running on an Android TV / leanback device. Used to switch to zero-lag instant focus rings
+ * and remote-friendly controls without heavy layer animations.
+ */
+val LocalIsTv = staticCompositionLocalOf { false }
 
 /**
  * Premium frosted-glass dark panel used sparingly for overlays, summary cards, and controls.
@@ -163,6 +171,7 @@ fun ChannelLogoBox(
     logoUrl: String?,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val initials = remember(channelName) {
         channelName.split(" ")
             .filter { it.isNotBlank() }
@@ -170,49 +179,40 @@ fun ChannelLogoBox(
             .joinToString("") { it.first().uppercase() }
             .ifBlank { "TV" }
     }
+    var imageLoaded by remember(logoUrl) { mutableStateOf(false) }
+    val imageRequest = remember(logoUrl, context) {
+        if (logoUrl.isNullOrBlank()) null
+        else ImageRequest.Builder(context)
+            .data(logoUrl)
+            .size(240, 140)
+            .crossfade(false)
+            .build()
+    }
+
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.surfaceContainerHigh,
-                        MaterialTheme.colorScheme.surfaceContainer
-                    )
-                )
-            ),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center
     ) {
-        if (!logoUrl.isNullOrBlank()) {
-            SubcomposeAsyncImage(
-                model = logoUrl,
-                contentDescription = "$channelName logo",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(10.dp),
-                error = {
-                    Text(
-                        text = initials,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        letterSpacing = 1.sp
-                    )
-                },
-                loading = {
-                    Text(
-                        text = initials,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                    )
-                }
-            )
-        } else {
+        if (!imageLoaded) {
             Text(
                 text = initials,
                 style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                 letterSpacing = 1.sp
+            )
+        }
+        if (imageRequest != null) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = "$channelName logo",
+                contentScale = ContentScale.Fit,
+                onSuccess = { imageLoaded = true },
+                onError = { imageLoaded = false },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(10.dp)
             )
         }
     }
@@ -234,30 +234,28 @@ fun ChannelCard(
     modifier: Modifier = Modifier,
     compact: Boolean = false
 ) {
+    val isTv = LocalIsTv.current
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.035f else 1f,
-        animationSpec = spring(stiffness = 450f, dampingRatio = 0.78f),
+        targetValue = if (isFocused && !isTv) 1.03f else 1f,
+        animationSpec = spring(stiffness = 450f, dampingRatio = 0.8f),
         label = "cardScale"
     )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isSelected -> MaterialTheme.colorScheme.primary
-            isFocused -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-        },
-        label = "cardBorder"
-    )
-    val borderWidth = if (isFocused || isSelected) 2.dp else 1.dp
+    val borderColor = when {
+        isSelected -> MaterialTheme.colorScheme.primary
+        isFocused -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    }
+    val borderWidth = if (isFocused || isSelected) 2.5.dp else 1.dp
 
     Surface(
         modifier = modifier
-            .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
+            .let { if (!isTv) it.scale(scale) else it }
             .clip(RoundedCornerShape(16.dp))
-            .focusable()
+            .onFocusChanged { isFocused = it.isFocused }
             .combinedClickable(
                 onClick = onClick,
+                onClickLabel = "Play ${channel.name}",
                 onLongClick = onLongClick,
                 onLongClickLabel = "Channel options"
             )
@@ -265,11 +263,11 @@ fun ChannelCard(
         shape = RoundedCornerShape(16.dp),
         color = when {
             isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-            isFocused -> MaterialTheme.colorScheme.surfaceContainerHigh
+            isFocused -> MaterialTheme.colorScheme.surfaceContainerHighest
             else -> MaterialTheme.colorScheme.surfaceContainer
         },
         border = BorderStroke(borderWidth, borderColor),
-        tonalElevation = if (isFocused || isSelected) 6.dp else 1.dp
+        tonalElevation = if (isTv) 0.dp else if (isFocused || isSelected) 4.dp else 1.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
@@ -549,22 +547,23 @@ fun DimensionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isTv = LocalIsTv.current
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.03f else 1f,
+        targetValue = if (isFocused && !isTv) 1.025f else 1f,
         animationSpec = spring(stiffness = 450f, dampingRatio = 0.8f),
         label = "tileScale"
     )
     Surface(
         modifier = modifier
-            .scale(scale)
+            .let { if (!isTv) it.scale(scale) else it }
+            .clip(RoundedCornerShape(16.dp))
             .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
-        color = if (isFocused) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+        color = if (isFocused) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(
-            if (isFocused) 2.dp else 1.dp,
+            if (isFocused) 2.5.dp else 1.dp,
             if (isFocused) accentColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
         )
     ) {
