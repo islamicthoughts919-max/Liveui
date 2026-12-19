@@ -44,8 +44,14 @@ interface BouquetDao {
     @Query("SELECT * FROM bouquets WHERE addonId = :addonId ORDER BY orderIndex ASC")
     suspend fun getBouquetsForAddon(addonId: String): List<BouquetEntity>
 
+    @Query("SELECT * FROM bouquets WHERE bouquetKey = :bouquetKey LIMIT 1")
+    suspend fun getBouquetByKey(bouquetKey: String): BouquetEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBouquets(bouquets: List<BouquetEntity>)
+
+    @Query("DELETE FROM bouquets WHERE bouquetKey = :bouquetKey")
+    suspend fun deleteBouquet(bouquetKey: String)
 
     @Query("DELETE FROM bouquets WHERE addonId = :addonId")
     suspend fun deleteBouquetsForAddon(addonId: String)
@@ -120,6 +126,9 @@ interface ChannelDao {
     @Query("UPDATE channels SET isHidden = :hidden, updatedAtMs = :updatedAtMs WHERE channelKey = :key")
     suspend fun setHidden(key: String, hidden: Boolean, updatedAtMs: Long = System.currentTimeMillis())
 
+    @Query("UPDATE channels SET isHidden = :hidden, updatedAtMs = :updatedAtMs WHERE channelKey IN (:keys)")
+    suspend fun setHiddenBatch(keys: List<String>, hidden: Boolean, updatedAtMs: Long = System.currentTimeMillis())
+
     @Query("UPDATE channels SET isHidden = 0, updatedAtMs = :updatedAtMs WHERE isHidden = 1")
     suspend fun unhideAllChannels(updatedAtMs: Long = System.currentTimeMillis())
 
@@ -185,8 +194,20 @@ interface ChannelDao {
     @Query("DELETE FROM channels WHERE channelKey = :key")
     suspend fun deleteChannelByKey(key: String)
 
+    @Query("DELETE FROM channels WHERE channelKey IN (:keys)")
+    suspend fun deleteChannelsByKeys(keys: List<String>)
+
     @Query("DELETE FROM channels WHERE mergedIntoKey = :targetKey")
     suspend fun deleteMergedIntoChannel(targetKey: String)
+
+    @Query("DELETE FROM channels WHERE mergedIntoKey IN (:targetKeys)")
+    suspend fun deleteMergedIntoChannels(targetKeys: List<String>)
+
+    @Query("UPDATE channels SET bouquetKey = :newBouquetKey WHERE channelKey = :channelKey")
+    suspend fun updateBouquetKey(channelKey: String, newBouquetKey: String?)
+
+    @Query("SELECT channelKey FROM channels WHERE bouquetKey = :bouquetKey")
+    suspend fun getChannelKeysWithPrimaryBouquet(bouquetKey: String): List<String>
 
     @Query("DELETE FROM channels WHERE addonId = :addonId")
     suspend fun deleteChannelsForAddon(addonId: String)
@@ -223,6 +244,12 @@ interface ChannelSourceDao {
 
     @Query("DELETE FROM channel_sources WHERE channelKey = :channelKey")
     suspend fun deleteSourcesForChannel(channelKey: String)
+
+    @Query("DELETE FROM channel_sources WHERE channelKey IN (:channelKeys)")
+    suspend fun deleteSourcesForChannels(channelKeys: List<String>)
+
+    @Query("DELETE FROM channel_sources WHERE bouquetKey = :bouquetKey")
+    suspend fun deleteSourcesForBouquet(bouquetKey: String)
 
     @Query("DELETE FROM channel_sources WHERE addonId = :addonId")
     suspend fun deleteSourcesForAddon(addonId: String)

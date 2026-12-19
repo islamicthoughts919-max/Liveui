@@ -18,11 +18,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,8 +62,11 @@ fun BouquetsScreen(
     bouquets: List<BouquetEntity>,
     selectedBouquetKey: String?,
     onSelectBouquet: (BouquetEntity) -> Unit,
+    onDeleteBouquet: (BouquetEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var pendingDelete by remember { mutableStateOf<BouquetEntity?>(null) }
+
     if (bouquets.isEmpty()) {
         EmptyStateView(
             title = "No bouquets discovered",
@@ -92,10 +102,43 @@ fun BouquetsScreen(
                     number = index + 1,
                     bouquet = bouquet,
                     selected = bouquet.bouquetKey == selectedBouquetKey,
-                    onClick = { onSelectBouquet(bouquet) }
+                    onClick = { onSelectBouquet(bouquet) },
+                    onDeleteClick = { pendingDelete = bouquet }
                 )
             }
         }
+    }
+
+    pendingDelete?.let { bouquet ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete full bouquet?") },
+            text = {
+                Text(
+                    "Delete '${bouquet.displayName}' and all channels exclusive to it? Channels that also exist in other bouquets will be kept. Refreshing the add-on may re-import it."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDelete = null
+                        onDeleteBouquet(bouquet)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_bouquet_button")
+                ) {
+                    Text("Delete Bouquet")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -104,7 +147,8 @@ private fun BouquetRow(
     number: Int,
     bouquet: BouquetEntity,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onDeleteClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
     val numText = number.toString().padStart(2, '0')
@@ -181,5 +225,16 @@ private fun BouquetRow(
             fontFamily = FontFamily.Monospace,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        IconButton(
+            onClick = onDeleteClick,
+            modifier = Modifier.testTag("delete_bouquet_${bouquet.orderIndex}")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = "Delete bouquet ${bouquet.displayName}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+            )
+        }
     }
 }

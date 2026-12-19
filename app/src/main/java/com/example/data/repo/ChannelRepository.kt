@@ -6,6 +6,7 @@ import com.example.data.classification.ClassificationStatus
 import com.example.data.classification.RegistryScanResult
 import com.example.data.db.AddonDao
 import com.example.data.db.BouquetChannelLink
+import com.example.data.db.BouquetDao
 import com.example.data.db.ChannelDao
 import com.example.data.db.ChannelEntity
 import com.example.data.db.ChannelSourceDao
@@ -46,6 +47,7 @@ sealed class StreamResolutionResult {
 class ChannelRepository(
     private val apiClient: StremioApiClient,
     private val addonDao: AddonDao,
+    private val bouquetDao: BouquetDao,
     private val channelDao: ChannelDao,
     private val channelSourceDao: ChannelSourceDao,
     private val programmeDao: ProgrammeDao,
@@ -166,6 +168,61 @@ class ChannelRepository(
         programmeDao.deleteForChannel(channelKey)
         channelDao.deleteMergedIntoChannel(channelKey)
         channelDao.deleteChannelByKey(channelKey)
+    }
+
+    suspend fun hideChannels(channelKeys: List<String>) = withContext(Dispatchers.IO) {
+        if (channelKeys.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        channelKeys.chunked(400).forEach { batch ->
+            channelDao.setHiddenBatch(batch, true, now)
+        }
+    }
+
+    suspend fun deleteChannels(channelKeys: List<String>) = withContext(Dispatchers.IO) {
+        if (channelKeys.isEmpty()) return@withContext
+        channelKeys.chunked(400).forEach { batch ->
+            channelSourceDao.deleteSourcesForChannels(batch)
+            batch.forEach { programmeDao.deleteForChannel(it) }
+            channelDao.deleteMergedIntoChannels(batch)
+            channelDao.deleteChannelsByKeys(batch)
+        }
+    }
+
+    /**
+     * Deletes a bouquet completely.
+     * - Removes every channel_source row belonging to the bouquet.
+     * - Deletes any channel that has NO remaining sources in any other bouquet.
+     * - Keeps multi-source channels that still belong to other bouquets (and updates their count/bouquetKey).
+     * Returns the count of exclusive channels deleted.
+     */
+    suspend fun deleteBouquet(bouquetKey: String): Int = withContext(Dispatchers.IO) {
+        val linkedKeys = channelSourceDao.getSourcesForBouquet(bouquetKey)
+            .map { it.channelKey }
+        val primaryKeys = channelDao.getChannelKeysWithPrimaryBouquet(bouquetKey)
+        val affectedKeys = (linkedKeys + primaryKeys).distinct()
+
+        channelSourceDao.deleteSourcesForBouquet(bouquetKey)
+
+        val toDelete = mutableListOf<String>()
+        for (chKey in affectedKeys) {
+            val remaining = channelSourceDao.getSourcesForChannel(chKey)
+            if (remaining.isEmpty()) {
+                toDelete.add(chKey)
+            } else {
+                val distinctCount = remaining.map { "${it.addonId}|${it.originalId}" }.distinct().size.coerceAtLeast(1)
+                channelDao.updateSourceCount(chKey, distinctCount)
+                val ch = channelDao.getChannelByKey(chKey)
+                if (ch?.bouquetKey == bouquetKey) {
+                    channelDao.updateBouquetKey(chKey, remaining.firstOrNull { it.bouquetKey != null }?.bouquetKey)
+                }
+            }
+        }
+
+        if (toDelete.isNotEmpty()) {
+            deleteChannels(toDelete)
+        }
+        bouquetDao.deleteBouquet(bouquetKey)
+        toDelete.size
     }
 
     suspend fun recordWatched(channelKey: String) = withContext(Dispatchers.IO) {

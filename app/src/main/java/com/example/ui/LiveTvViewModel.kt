@@ -613,6 +613,44 @@ class LiveTvViewModel(
         }
     }
 
+    fun hideChannels(channels: List<ChannelEntity>) {
+        if (channels.isEmpty()) return
+        viewModelScope.launch {
+            val keys = channels.map { it.channelKey }
+            channelRepository.hideChannels(keys)
+            if (_activePlayer.value?.channel?.channelKey in keys) {
+                closePlayer()
+            }
+            _statusMessage.value = "Hidden ${channels.size} channel(s)."
+        }
+    }
+
+    fun deleteChannels(channels: List<ChannelEntity>) {
+        if (channels.isEmpty()) return
+        viewModelScope.launch {
+            val keys = channels.map { it.channelKey }
+            channelRepository.deleteChannels(keys)
+            if (_activePlayer.value?.channel?.channelKey in keys) {
+                closePlayer()
+            }
+            _statusMessage.value = "Deleted ${channels.size} channel(s) from your library."
+        }
+    }
+
+    fun deleteBouquet(bouquetKey: String, bouquetName: String) {
+        viewModelScope.launch {
+            val deletedCount = channelRepository.deleteBouquet(bouquetKey)
+            if (_filterState.value.bouquetKey == bouquetKey) {
+                clearFilters()
+            }
+            _statusMessage.value = if (deletedCount > 0) {
+                "Deleted bouquet '$bouquetName' and $deletedCount exclusive channel(s)."
+            } else {
+                "Deleted bouquet '$bouquetName' (shared channels kept)."
+            }
+        }
+    }
+
     fun confirmClassification(
         channelKey: String,
         country: String?,

@@ -72,7 +72,7 @@ class AddonRepository(
         report: ManifestCompatibilityReport,
         customName: String? = null,
         enrichMeta: Boolean = true,
-        onlyAllowedLanguages: Boolean = true,
+        onlyAllowedLanguages: Boolean = false,
         onProgress: (String) -> Unit = {}
     ): Result<AddonImportSummary> = withContext(Dispatchers.IO) {
         if (!report.isCompatible) {
@@ -376,7 +376,7 @@ class AddonRepository(
             .filter { it.channelKey !in seenKeys && it.mergedIntoKey == null && !it.isHidden }
             .map { it.copy(missingFromLatestSync = true, updatedAtMs = now) }
 
-        onProgress("Saving bouquets & consolidating sources…")
+        onProgress("Saving bouquets & channels…")
         bouquetDao.deleteBouquetsForAddon(resolvedAddonId)
         if (finalBouquets.isNotEmpty()) {
             finalBouquets.chunked(400).forEach { bouquetDao.upsertBouquets(it) }
@@ -394,8 +394,8 @@ class AddonRepository(
             programmeEntities.chunked(400).forEach { programmeDao.upsertProgrammes(it) }
         }
 
-        // Automatically combine duplicate channel names across ALL sources into 1 channel!
-        val consolidatedCount = consolidateAllChannelsInternal()
+        // Keep channels separate by default (users can delete individual channels or full bouquets)
+        val consolidatedCount = 0
 
         val addonEntity = AddonEntity(
             addonId = resolvedAddonId,
@@ -537,7 +537,7 @@ class AddonRepository(
     suspend fun refreshAddon(
         addon: AddonEntity,
         enrichMeta: Boolean = true,
-        onlyAllowedLanguages: Boolean = true,
+        onlyAllowedLanguages: Boolean = false,
         onProgress: (String) -> Unit = {}
     ): Result<AddonImportSummary> = withContext(Dispatchers.IO) {
         onProgress("Connecting to ${addon.displayName}…")

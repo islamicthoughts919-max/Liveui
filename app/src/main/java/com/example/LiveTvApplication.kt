@@ -23,6 +23,7 @@ class AppContainer(application: Application) {
     val channelRepository = ChannelRepository(
         apiClient = apiClient,
         addonDao = database.addonDao(),
+        bouquetDao = database.bouquetDao(),
         channelDao = database.channelDao(),
         channelSourceDao = database.channelSourceDao(),
         programmeDao = database.programmeDao(),

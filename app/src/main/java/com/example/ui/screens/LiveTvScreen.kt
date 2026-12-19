@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,11 +21,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -68,6 +77,9 @@ fun LiveTvScreen(
     onPlayChannel: (ChannelEntity, List<ChannelEntity>) -> Unit,
     onToggleFavourite: (ChannelEntity) -> Unit,
     onChannelLongClick: (ChannelEntity) -> Unit = {},
+    onHideChannels: (List<ChannelEntity>) -> Unit = {},
+    onDeleteChannels: (List<ChannelEntity>) -> Unit = {},
+    onDeleteCurrentBouquet: ((bouquetKey: String, bouquetLabel: String) -> Unit)? = null,
     showSearchAndFilters: Boolean = true,
     emptyTitle: String = "No matching channels",
     emptyMessage: String = "Try clearing one or more filters or enabling the Unknown option.",
@@ -75,6 +87,19 @@ fun LiveTvScreen(
 ) {
     var showFilterPanel by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedKeys by remember { mutableStateOf(emptySet<String>()) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+    var showBouquetDeleteConfirm by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedKeys = emptySet()
+    }
+
+    val selectedChannels = remember(channels, selectedKeys) {
+        channels.filter { it.channelKey in selectedKeys }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         if (showSearchAndFilters) {
@@ -297,24 +322,125 @@ fun LiveTvScreen(
             }
         }
 
-        // Result count bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "$title (${channels.size})",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = filters.sortOrder.label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-            )
+        // Result count bar with Multi-Select toggle & Full Bouquet Delete option
+        if (selectionMode) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            selectionMode = false
+                            selectedKeys = emptySet()
+                        },
+                        modifier = Modifier.testTag("cancel_multi_select_button")
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
+                    }
+                    Text(
+                        text = "${selectedChannels.size} selected",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            selectedKeys = if (selectedChannels.size == channels.size) {
+                                emptySet()
+                            } else {
+                                channels.map { it.channelKey }.toSet()
+                            }
+                        },
+                        modifier = Modifier.testTag("select_all_channels_button")
+                    ) {
+                        Text(if (selectedChannels.size == channels.size && channels.isNotEmpty()) "None" else "All")
+                    }
+                    IconButton(
+                        onClick = {
+                            if (selectedChannels.isNotEmpty()) {
+                                onHideChannels(selectedChannels)
+                                selectionMode = false
+                                selectedKeys = emptySet()
+                            }
+                        },
+                        enabled = selectedChannels.isNotEmpty(),
+                        modifier = Modifier.testTag("bulk_hide_channels_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.VisibilityOff,
+                            contentDescription = "Hide selected channels",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(
+                        onClick = { if (selectedChannels.isNotEmpty()) showBulkDeleteConfirm = true },
+                        enabled = selectedChannels.isNotEmpty(),
+                        modifier = Modifier.testTag("bulk_delete_channels_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete selected channels",
+                            tint = if (selectedChannels.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$title (${channels.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = filters.sortOrder.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
+                }
+                if (filters.bouquetKey != null && onDeleteCurrentBouquet != null) {
+                    IconButton(
+                        onClick = { showBouquetDeleteConfirm = true },
+                        modifier = Modifier.testTag("delete_current_bouquet_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = "Delete full bouquet",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+                if (channels.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            selectionMode = true
+                            selectedKeys = emptySet()
+                        },
+                        modifier = Modifier.testTag("toggle_multi_select_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Checklist,
+                            contentDescription = "Select multiple channels",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.height(4.dp))
@@ -339,16 +465,114 @@ fun LiveTvScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(channels, key = { it.channelKey }) { channel ->
+                    val isSelected = channel.channelKey in selectedKeys
                     ChannelCard(
                         channel = channel,
-                        onClick = { onPlayChannel(channel, channels) },
+                        onClick = {
+                            if (selectionMode) {
+                                selectedKeys = if (isSelected) {
+                                    selectedKeys - channel.channelKey
+                                } else {
+                                    selectedKeys + channel.channelKey
+                                }
+                            } else {
+                                onPlayChannel(channel, channels)
+                            }
+                        },
                         onToggleFavourite = { onToggleFavourite(channel) },
-                        onLongClick = { onChannelLongClick(channel) },
+                        onLongClick = {
+                            if (selectionMode) {
+                                selectedKeys = if (isSelected) {
+                                    selectedKeys - channel.channelKey
+                                } else {
+                                    selectedKeys + channel.channelKey
+                                }
+                            } else {
+                                onChannelLongClick(channel)
+                            }
+                        },
+                        selectionMode = selectionMode,
+                        isSelected = isSelected,
                         compact = true
                     )
                 }
             }
         }
+    }
+
+    if (showBulkDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            title = { Text("Delete ${selectedChannels.size} channel(s)?") },
+            text = {
+                Text("This removes the selected channels and their saved sources from your library. Use Hide instead if you want them to stay hidden after add-on refreshes.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBulkDeleteConfirm = false
+                        onDeleteChannels(selectedChannels)
+                        selectionMode = false
+                        selectedKeys = emptySet()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_bulk_delete_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showBulkDeleteConfirm = false
+                            onHideChannels(selectedChannels)
+                            selectionMode = false
+                            selectedKeys = emptySet()
+                        }
+                    ) {
+                        Text("Hide Instead")
+                    }
+                    TextButton(onClick = { showBulkDeleteConfirm = false }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
+    }
+
+    if (showBouquetDeleteConfirm && filters.bouquetKey != null && onDeleteCurrentBouquet != null) {
+        val bKey = filters.bouquetKey
+        val bLabel = filters.bouquetLabel ?: title
+        AlertDialog(
+            onDismissRequest = { showBouquetDeleteConfirm = false },
+            title = { Text("Delete full bouquet?") },
+            text = {
+                Text("Delete '$bLabel' and all channels exclusive to it? Channels that also exist in other bouquets will be kept.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBouquetDeleteConfirm = false
+                        onDeleteCurrentBouquet(bKey, bLabel)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete Bouquet")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBouquetDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

@@ -30,7 +30,7 @@ data class UserPreferences(
     val includeUnknownInFilters: Boolean = false,
     val autoEnrichMetadata: Boolean = true,
     val requireConfirmationForMediumConfidence: Boolean = true,
-    val onlyTeluguHindiEnglish: Boolean = true
+    val onlyTeluguHindiEnglish: Boolean = false
 )
 
 class AppPreferences(private val context: Context) {
@@ -63,7 +63,7 @@ class AppPreferences(private val context: Context) {
             includeUnknownInFilters = prefs[Keys.INCLUDE_UNKNOWN] ?: false,
             autoEnrichMetadata = prefs[Keys.AUTO_ENRICH_META] ?: true,
             requireConfirmationForMediumConfidence = prefs[Keys.CONFIRM_MEDIUM] ?: true,
-            onlyTeluguHindiEnglish = prefs[Keys.ONLY_TE_HI_EN] ?: true
+            onlyTeluguHindiEnglish = prefs[Keys.ONLY_TE_HI_EN] ?: false
         )
     }
 

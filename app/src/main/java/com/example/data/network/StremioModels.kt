@@ -1,5 +1,7 @@
 package com.example.data.network
 
+import com.example.data.classification.ClassificationEngine
+
 /**
  * Strongly typed domain models matching the actual Stremio Add-on Protocol.
  */
@@ -215,6 +217,20 @@ data class StremioStream(
 
     val isHttps: Boolean
         get() = UrlValidator.isHttpsUrl(url)
+
+    val qualityBadge: String?
+        get() = ClassificationEngine.parseQualityFromChannelName(
+            listOfNotNull(name, title, description, sourceOriginLabel).joinToString(" ")
+        )
+
+    val resolutionRank: Int
+        get() = when (qualityBadge) {
+            "UHD / 4K" -> 4
+            "FHD" -> 3
+            "HD" -> 2
+            "SD" -> 1
+            else -> 0
+        }
 
     val streamFormatBadge: String
         get() = when (sourceType) {

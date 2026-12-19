@@ -137,7 +137,7 @@ fun SettingsScreen(
                 }
                 SettingsActionRow(
                     title = "Combine duplicate channels",
-                    subtitle = "Merge channels sharing the same name across multiple sources into 1",
+                    subtitle = "Optional manual action — channels are kept separate by default",
                     icon = Icons.Rounded.MergeType,
                     onClick = onConsolidateDuplicates
                 )
@@ -156,7 +156,7 @@ fun SettingsScreen(
             SettingsCard {
                 SettingsToggleRow(
                     title = "Only Telugu, Hindi & English",
-                    subtitle = "Automatically excludes other languages before importing and hides them from the library.",
+                    subtitle = "Off by default so all channels load initially. Turn on to hide/exclude other languages.",
                     checked = preferences.onlyTeluguHindiEnglish,
                     onCheckedChange = onOnlyAllowedLanguagesChange
                 )

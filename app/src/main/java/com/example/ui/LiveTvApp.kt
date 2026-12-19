@@ -319,6 +319,9 @@ fun LiveTvApp(
                                 )
                             }
                             currentDestination = AppDestination.LIVE_TV
+                        },
+                        onDeleteBouquet = { bouquet ->
+                            viewModel.deleteBouquet(bouquet.bouquetKey, bouquet.displayName)
                         }
                     )
 
@@ -337,7 +340,13 @@ fun LiveTvApp(
                             onClearFilters = { viewModel.clearFilters() },
                             onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
                             onToggleFavourite = { viewModel.toggleFavourite(it) },
-                            onChannelLongClick = { actionTargetChannel = it }
+                            onChannelLongClick = { actionTargetChannel = it },
+                            onHideChannels = { viewModel.hideChannels(it) },
+                            onDeleteChannels = { viewModel.deleteChannels(it) },
+                            onDeleteCurrentBouquet = { bKey, bLabel ->
+                                viewModel.deleteBouquet(bKey, bLabel)
+                                currentDestination = AppDestination.BOUQUETS
+                            }
                         )
                     }
 
@@ -399,6 +408,8 @@ fun LiveTvApp(
                             onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
                             onToggleFavourite = { viewModel.toggleFavourite(it) },
                             onChannelLongClick = { actionTargetChannel = it },
+                            onHideChannels = { viewModel.hideChannels(it) },
+                            onDeleteChannels = { viewModel.deleteChannels(it) },
                             showSearchAndFilters = state.favourites.isNotEmpty(),
                             emptyTitle = "No favourite channels yet",
                             emptyMessage = "Tap the heart icon on any channel card or inside the player to pin it here."
@@ -420,7 +431,9 @@ fun LiveTvApp(
                             onClearFilters = { viewModel.clearFilters() },
                             onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
                             onToggleFavourite = { viewModel.toggleFavourite(it) },
-                            onChannelLongClick = { actionTargetChannel = it }
+                            onChannelLongClick = { actionTargetChannel = it },
+                            onHideChannels = { viewModel.hideChannels(it) },
+                            onDeleteChannels = { viewModel.deleteChannels(it) }
                         )
                     }
 

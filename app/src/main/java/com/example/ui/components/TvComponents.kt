@@ -27,7 +27,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -227,6 +229,8 @@ fun ChannelCard(
     onClick: () -> Unit,
     onToggleFavourite: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
     modifier: Modifier = Modifier,
     compact: Boolean = false
 ) {
@@ -237,10 +241,14 @@ fun ChannelCard(
         label = "cardScale"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+        targetValue = when {
+            isSelected -> MaterialTheme.colorScheme.primary
+            isFocused -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+        },
         label = "cardBorder"
     )
-    val borderWidth = if (isFocused) 2.dp else 1.dp
+    val borderWidth = if (isFocused || isSelected) 2.dp else 1.dp
 
     Surface(
         modifier = modifier
@@ -255,9 +263,13 @@ fun ChannelCard(
             )
             .testTag("channel_card_${channel.originalId}"),
         shape = RoundedCornerShape(16.dp),
-        color = if (isFocused) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+        color = when {
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            isFocused -> MaterialTheme.colorScheme.surfaceContainerHigh
+            else -> MaterialTheme.colorScheme.surfaceContainer
+        },
         border = BorderStroke(borderWidth, borderColor),
-        tonalElevation = if (isFocused) 6.dp else 1.dp
+        tonalElevation = if (isFocused || isSelected) 6.dp else 1.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
@@ -271,8 +283,23 @@ fun ChannelCard(
                     logoUrl = channel.logoUrl,
                     modifier = Modifier.fillMaxSize()
                 )
-                // Top-left live indicator
-                if (channel.needsReview) {
+                // Top-left indicator: selection checkbox when in multi-select mode, otherwise live/review badge
+                if (selectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.78f))
+                            .padding(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) "Selected" else "Not selected",
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                } else if (channel.needsReview) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -298,26 +325,28 @@ fun ChannelCard(
                     LiveBadge(modifier = Modifier.align(Alignment.TopStart))
                 }
 
-                // Top-right favourite button (48dp touch target preserved!)
-                IconButton(
-                    onClick = onToggleFavourite,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .testTag("fav_button_${channel.originalId}")
-                ) {
-                    Box(
+                // Top-right favourite button (hidden while multi-selecting to keep cards uncluttered)
+                if (!selectionMode) {
+                    IconButton(
+                        onClick = onToggleFavourite,
                         modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.6f)),
-                        contentAlignment = Alignment.Center
+                            .align(Alignment.TopEnd)
+                            .testTag("fav_button_${channel.originalId}")
                     ) {
-                        Icon(
-                            imageVector = if (channel.isFavourite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = if (channel.isFavourite) "Remove from favourites" else "Add to favourites",
-                            tint = if (channel.isFavourite) LiveCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.6f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (channel.isFavourite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = if (channel.isFavourite) "Remove from favourites" else "Add to favourites",
+                                tint = if (channel.isFavourite) LiveCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
 

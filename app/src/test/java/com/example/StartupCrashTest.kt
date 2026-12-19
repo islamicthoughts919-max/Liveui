@@ -308,6 +308,7 @@ class StartupCrashTest {
             val repo = com.example.data.repo.ChannelRepository(
                 apiClient = com.example.data.network.StremioApiClient(),
                 addonDao = reopened.addonDao(),
+                bouquetDao = reopened.bouquetDao(),
                 channelDao = reopened.channelDao(),
                 channelSourceDao = reopened.channelSourceDao(),
                 programmeDao = reopened.programmeDao(),
@@ -358,6 +359,7 @@ class StartupCrashTest {
             val repo = com.example.data.repo.ChannelRepository(
                 apiClient = com.example.data.network.StremioApiClient(),
                 addonDao = db.addonDao(),
+                bouquetDao = db.bouquetDao(),
                 channelDao = db.channelDao(),
                 channelSourceDao = db.channelSourceDao(),
                 programmeDao = db.programmeDao(),
@@ -445,6 +447,7 @@ class StartupCrashTest {
             val repo = com.example.data.repo.ChannelRepository(
                 apiClient = com.example.data.network.StremioApiClient(),
                 addonDao = db.addonDao(),
+                bouquetDao = db.bouquetDao(),
                 channelDao = db.channelDao(),
                 channelSourceDao = db.channelSourceDao(),
                 programmeDao = db.programmeDao(),
@@ -468,5 +471,95 @@ class StartupCrashTest {
             db.close()
             context.deleteDatabase(dbName)
         }
+    }
+
+    @Test
+    fun bulkDeleteBouquetDeleteAndStreamQualityBadges_workCorrectly() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dbName = "bulk_bouquet_delete_test.db"
+            context.deleteDatabase(dbName)
+
+            val db = Room.databaseBuilder(context, LiveTvDatabase::class.java, dbName)
+                .addMigrations(LiveTvDatabase.MIGRATION_1_2, LiveTvDatabase.MIGRATION_2_3)
+                .allowMainThreadQueries()
+                .build()
+
+            db.bouquetDao().upsertBouquets(
+                listOf(
+                    BouquetEntity(bouquetKey = "b1", addonId = "a1", addonName = "Test", contentType = "tv", catalogId = "c1", catalogName = "Bouquet One", displayName = "Test (tv) · Bouquet One", channelCount = 2),
+                    BouquetEntity(bouquetKey = "b2", addonId = "a1", addonName = "Test", contentType = "tv", catalogId = "c2", catalogName = "Bouquet Two", displayName = "Test (tv) · Bouquet Two", channelCount = 2)
+                )
+            )
+            // Verify default preference keeps ALL channels at initial load
+            assertTrue(!com.example.data.prefs.UserPreferences().onlyTeluguHindiEnglish)
+
+            val exclusive1 = ChannelEntity(channelKey = "a1::tv::1", addonId = "a1", originalId = "1", contentType = "tv", name = "Exclusive One", bouquetKey = "b1", sourceCount = 1)
+            val exclusive2 = ChannelEntity(channelKey = "a1::tv::2", addonId = "a1", originalId = "2", contentType = "tv", name = "Exclusive Two", bouquetKey = "b1", sourceCount = 1)
+            val shared = ChannelEntity(channelKey = "a1::tv::3", addonId = "a1", originalId = "3", contentType = "tv", name = "Shared Channel", bouquetKey = "b1", sourceCount = 2)
+            val bulkA = ChannelEntity(channelKey = "a1::tv::4", addonId = "a1", originalId = "4", contentType = "tv", name = "Bulk A", bouquetKey = "b2", sourceCount = 1)
+            val bulkB = ChannelEntity(channelKey = "a1::tv::5", addonId = "a1", originalId = "5", contentType = "tv", name = "Bulk B", bouquetKey = "b2", sourceCount = 1)
+            db.channelDao().upsertChannels(listOf(exclusive1, exclusive2, shared, bulkA, bulkB))
+            db.channelSourceDao().upsertSources(
+                listOf(
+                    ChannelSourceEntity("s1", exclusive1.channelKey, "a1", "Test", "b1", "Bouquet One", "1", "tv", exclusive1.name),
+                    ChannelSourceEntity("s2", exclusive2.channelKey, "a1", "Test", "b1", "Bouquet One", "2", "tv", exclusive2.name),
+                    ChannelSourceEntity("s3a", shared.channelKey, "a1", "Test", "b1", "Bouquet One", "3a", "tv", shared.name),
+                    ChannelSourceEntity("s3b", shared.channelKey, "a1", "Test", "b2", "Bouquet Two", "3b", "tv", shared.name),
+                    ChannelSourceEntity("s4", bulkA.channelKey, "a1", "Test", "b2", "Bouquet Two", "4", "tv", bulkA.name),
+                    ChannelSourceEntity("s5", bulkB.channelKey, "a1", "Test", "b2", "Bouquet Two", "5", "tv", bulkB.name)
+                )
+            )
+
+            val repo = com.example.data.repo.ChannelRepository(
+                apiClient = com.example.data.network.StremioApiClient(),
+                addonDao = db.addonDao(),
+                bouquetDao = db.bouquetDao(),
+                channelDao = db.channelDao(),
+                channelSourceDao = db.channelSourceDao(),
+                programmeDao = db.programmeDao(),
+                duplicateDao = db.duplicateDao()
+            )
+
+            // Bulk hide & bulk delete
+            repo.hideChannels(listOf(bulkA.channelKey, bulkB.channelKey))
+            assertEquals(2, repo.hiddenChannelsCount.first())
+            repo.deleteChannels(listOf(bulkA.channelKey, bulkB.channelKey))
+            assertEquals(0, repo.hiddenChannelsCount.first())
+            assertEquals(null, db.channelDao().getChannelByKey(bulkA.channelKey))
+            assertEquals(null, db.channelDao().getChannelByKey(bulkB.channelKey))
+            assertEquals(0, db.channelSourceDao().getSourcesForChannel(bulkA.channelKey).size)
+
+            // Bouquet delete removes b1 and exclusive1/exclusive2, preserves shared with updated count & bouquetKey
+            val deletedCount = repo.deleteBouquet("b1")
+            assertEquals(2, deletedCount)
+            assertEquals(null, db.bouquetDao().getBouquetByKey("b1"))
+            assertEquals(null, db.channelDao().getChannelByKey(exclusive1.channelKey))
+            assertEquals(null, db.channelDao().getChannelByKey(exclusive2.channelKey))
+            val updatedShared = db.channelDao().getChannelByKey(shared.channelKey)!!
+            assertEquals(1, updatedShared.sourceCount)
+            assertEquals("b2", updatedShared.bouquetKey)
+
+            db.close()
+            context.deleteDatabase(dbName)
+        }
+
+        // Stream quality badge & resolution rank detection
+        val s4k = com.example.data.network.StremioStream(0, name = "Star Sports 4K", url = "https://example.com/4k.m3u8", sourceType = com.example.data.network.StreamSourceType.DIRECT_HLS)
+        val sFhd = com.example.data.network.StremioStream(1, name = "Star Sports 1080p", url = "https://example.com/fhd.m3u8", sourceType = com.example.data.network.StreamSourceType.DIRECT_HLS)
+        val sHd = com.example.data.network.StremioStream(2, name = "Star Sports HD 720p", url = "https://example.com/hd.m3u8", sourceType = com.example.data.network.StreamSourceType.DIRECT_HLS)
+        val sSd = com.example.data.network.StremioStream(3, name = "Star Sports 480p", url = "https://example.com/sd.m3u8", sourceType = com.example.data.network.StreamSourceType.DIRECT_HLS)
+        val sNone = com.example.data.network.StremioStream(4, name = "Star Sports Feed", url = "https://example.com/feed.m3u8", sourceType = com.example.data.network.StreamSourceType.DIRECT_HLS)
+
+        assertEquals("UHD / 4K", s4k.qualityBadge)
+        assertEquals(4, s4k.resolutionRank)
+        assertEquals("FHD", sFhd.qualityBadge)
+        assertEquals(3, sFhd.resolutionRank)
+        assertEquals("HD", sHd.qualityBadge)
+        assertEquals(2, sHd.resolutionRank)
+        assertEquals("SD", sSd.qualityBadge)
+        assertEquals(1, sSd.resolutionRank)
+        assertEquals(null, sNone.qualityBadge)
+        assertEquals(0, sNone.resolutionRank)
     }
 }

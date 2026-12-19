@@ -28,12 +28,26 @@ import okhttp3.OkHttpClient
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.Locale
 import javax.net.ssl.SSLException
 
 data class TrackOption(
     val id: String,
     val label: String,
     val language: String?,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val isSelected: Boolean,
+    val trackGroup: Tracks.Group
+)
+
+data class VideoTrackOption(
+    val id: String,
+    val label: String,
+    val qualityTag: String?,
+    val width: Int,
+    val height: Int,
+    val bitrate: Int,
     val groupIndex: Int,
     val trackIndex: Int,
     val isSelected: Boolean,
@@ -51,6 +65,8 @@ data class PlayerPlaybackState(
     val detectedQualityLabel: String? = null,
     val audioTracks: List<TrackOption> = emptyList(),
     val subtitleTracks: List<TrackOption> = emptyList(),
+    val videoTracks: List<VideoTrackOption> = emptyList(),
+    val isVideoAuto: Boolean = true,
     val subtitlesDisabled: Boolean = false
 ) {
     val resolutionText: String?
@@ -122,16 +138,22 @@ class PlayerController(
         override fun onTracksChanged(tracks: Tracks) {
             val audio = mutableListOf<TrackOption>()
             val subtitles = mutableListOf<TrackOption>()
+            val video = mutableListOf<VideoTrackOption>()
 
             tracks.groups.forEachIndexed { gIdx, group ->
                 when (group.type) {
                     C.TRACK_TYPE_AUDIO -> {
                         for (tIdx in 0 until group.length) {
                             val format = group.getTrackFormat(tIdx)
-                            val lang = format.language?.uppercase()
-                            val label = format.label
-                                ?: lang
-                                ?: "Audio ${audio.size + 1}"
+                            val friendlyLang = formatLanguageLabel(format.language)
+                            val label = when {
+                                !format.label.isNullOrBlank() && friendlyLang != null &&
+                                    !format.label!!.contains(friendlyLang, ignoreCase = true) ->
+                                    "$friendlyLang — ${format.label}"
+                                !format.label.isNullOrBlank() -> format.label!!
+                                friendlyLang != null -> friendlyLang
+                                else -> "Audio ${audio.size + 1}"
+                            }
                             audio.add(
                                 TrackOption(
                                     id = "a_${gIdx}_$tIdx",
@@ -148,9 +170,9 @@ class PlayerController(
                     C.TRACK_TYPE_TEXT -> {
                         for (tIdx in 0 until group.length) {
                             val format = group.getTrackFormat(tIdx)
-                            val lang = format.language?.uppercase()
-                            val label = format.label
-                                ?: lang
+                            val friendlyLang = formatLanguageLabel(format.language)
+                            val label = format.label?.takeIf { it.isNotBlank() }
+                                ?: friendlyLang
                                 ?: "Subtitle ${subtitles.size + 1}"
                             subtitles.add(
                                 TrackOption(
@@ -165,13 +187,50 @@ class PlayerController(
                             )
                         }
                     }
+                    C.TRACK_TYPE_VIDEO -> {
+                        for (tIdx in 0 until group.length) {
+                            val format = group.getTrackFormat(tIdx)
+                            if (format.width > 0 && format.height > 0 && group.isTrackSupported(tIdx)) {
+                                val qTag = ClassificationEngine.qualityFromVideoDimensions(format.width, format.height)
+                                val bitrateMbps = if (format.bitrate > 0) {
+                                    String.format(Locale.ROOT, " • %.1f Mbps", format.bitrate / 1_000_000f)
+                                } else ""
+                                val resLabel = buildString {
+                                    if (qTag != null) append("$qTag  ")
+                                    append("${format.height}p")
+                                    append(bitrateMbps)
+                                }
+                                video.add(
+                                    VideoTrackOption(
+                                        id = "v_${gIdx}_$tIdx",
+                                        label = resLabel,
+                                        qualityTag = qTag,
+                                        width = format.width,
+                                        height = format.height,
+                                        bitrate = format.bitrate,
+                                        groupIndex = gIdx,
+                                        trackIndex = tIdx,
+                                        isSelected = group.isTrackSelected(tIdx),
+                                        trackGroup = group
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
             }
+            val sortedVideo = video
+                .distinctBy { "${it.width}x${it.height}x${it.bitrate / 200_000}" }
+                .sortedWith(compareByDescending<VideoTrackOption> { it.height }.thenByDescending { it.bitrate })
             val anySubSelected = subtitles.any { it.isSelected }
+            val hasVideoOverride = exoPlayer.trackSelectionParameters.overrides.values
+                .any { it.type == C.TRACK_TYPE_VIDEO }
             _state.update {
                 it.copy(
                     audioTracks = audio,
                     subtitleTracks = subtitles,
+                    videoTracks = sortedVideo,
+                    isVideoAuto = !hasVideoOverride,
                     subtitlesDisabled = !anySubSelected
                 )
             }
@@ -290,6 +349,30 @@ class PlayerController(
                 )
         }
         exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    fun selectVideoTrack(option: VideoTrackOption?) {
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        if (option == null) {
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            _state.update { it.copy(isVideoAuto = true) }
+        } else {
+            builder.setOverrideForType(
+                TrackSelectionOverride(option.trackGroup.mediaTrackGroup, listOf(option.trackIndex))
+            )
+            _state.update { it.copy(isVideoAuto = false) }
+        }
+        exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    private fun formatLanguageLabel(rawCode: String?): String? {
+        if (rawCode.isNullOrBlank() || rawCode.equals("und", ignoreCase = true)) return null
+        val mapped = ClassificationEngine.resolveLanguageCode(rawCode)
+        if (mapped != null) return mapped
+        val locale = Locale.forLanguageTag(rawCode)
+        val display = locale.getDisplayLanguage(Locale.ENGLISH)
+        return display.takeIf { it.isNotBlank() && !it.equals(rawCode, ignoreCase = true) }
+            ?: rawCode.uppercase(Locale.ROOT)
     }
 
     fun release() {

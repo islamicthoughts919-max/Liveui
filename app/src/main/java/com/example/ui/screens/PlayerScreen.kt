@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -120,6 +121,7 @@ private enum class PlayerOverlaySheet {
     NONE,
     CHANNELS,
     STREAMS,
+    RESOLUTION,
     AUDIO,
     SUBTITLES,
     EPG
@@ -589,14 +591,113 @@ fun PlayerScreen(
                             }
                         }
 
-                        // Scrollable utility buttons with Sources pill always immediately visible
+                        // Scrollable utility buttons with Resolution, Audio Language & Sources pills
                         Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.End
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
                         ) {
+                            val qualityVariants = remember(playerState.playableStreams) {
+                                playerState.playableStreams
+                                    .filter { it.qualityBadge != null }
+                                    .sortedByDescending { it.resolutionRank }
+                                    .distinctBy { it.qualityBadge }
+                            }
+                            val siblingEditions = remember(playerState.channel, playerState.playlist) {
+                                val norm = playerState.channel.normalizedName
+                                if (norm.length < 2) emptyList()
+                                else {
+                                    playerState.playlist
+                                        .filter { it.normalizedName == norm }
+                                        .sortedWith(
+                                            compareByDescending<ChannelEntity> {
+                                                when (it.effectiveQuality) {
+                                                    "UHD / 4K" -> 4
+                                                    "FHD" -> 3
+                                                    "HD" -> 2
+                                                    "SD" -> 1
+                                                    else -> 0
+                                                }
+                                            }.thenBy { it.name.lowercase() }
+                                        )
+                                }
+                            }
+                            val canSelectResolution = playback.videoTracks.size > 1 ||
+                                qualityVariants.size > 1 ||
+                                siblingEditions.size > 1
+                            if (canSelectResolution) {
+                                val resLabel = when {
+                                    !playback.isVideoAuto -> playback.detectedQualityLabel
+                                        ?: playback.videoTracks.firstOrNull { it.isSelected }?.qualityTag
+                                        ?: "Quality"
+                                    else -> playerState.selectedStream?.qualityBadge
+                                        ?: playerState.channel.effectiveQuality
+                                        ?: playback.detectedQualityLabel
+                                        ?: "Auto"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(99.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .clickable { activeSheet = PlayerOverlaySheet.RESOLUTION }
+                                        .testTag("player_resolution_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.HighQuality,
+                                            contentDescription = "Select resolution",
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = resLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            if (playback.audioTracks.size > 1) {
+                                val activeAudio = playback.audioTracks.firstOrNull { it.isSelected }
+                                val audioLabel = activeAudio?.label?.take(12) ?: "Audio"
+                                Surface(
+                                    shape = RoundedCornerShape(99.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.9f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .clickable { activeSheet = PlayerOverlaySheet.AUDIO }
+                                        .testTag("player_audio_language_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Audiotrack,
+                                            contentDescription = "Change audio language",
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = audioLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                             if (playerState.playableStreams.isNotEmpty()) {
                                 val selectedIdx = playerState.playableStreams.indexOfFirst {
                                     it.index == playerState.selectedStream?.index && it.url == playerState.selectedStream?.url
@@ -647,11 +748,6 @@ fun PlayerScreen(
                                 onValueChange = { controller.setVolume(it) },
                                 modifier = Modifier.width(80.dp)
                             )
-                            if (playback.audioTracks.size > 1) {
-                                IconButton(onClick = { activeSheet = PlayerOverlaySheet.AUDIO }) {
-                                    Icon(Icons.Rounded.Audiotrack, "Audio tracks", tint = Color.White)
-                                }
-                            }
                             if (playback.subtitleTracks.isNotEmpty()) {
                                 IconButton(onClick = { activeSheet = PlayerOverlaySheet.SUBTITLES }) {
                                     Icon(Icons.Rounded.Subtitles, "Subtitles", tint = Color.White)
@@ -683,13 +779,14 @@ fun PlayerScreen(
             }
         }
 
-        // Right-side overlay drawers for Channels, Streams, Audio, Subtitles, and Real EPG
+        // Right-side overlay drawers for Channels, Streams, Resolution, Audio, Subtitles, and Real EPG
         if (activeSheet != PlayerOverlaySheet.NONE) {
             OverlayDrawer(
                 title = when (activeSheet) {
                     PlayerOverlaySheet.CHANNELS -> "Channels (${playerState.playlist.size})"
                     PlayerOverlaySheet.STREAMS -> "Stream Sources (${playerState.playableStreams.size})"
-                    PlayerOverlaySheet.AUDIO -> "Audio Tracks"
+                    PlayerOverlaySheet.RESOLUTION -> "Select Resolution"
+                    PlayerOverlaySheet.AUDIO -> "Audio Language"
                     PlayerOverlaySheet.SUBTITLES -> "Subtitles"
                     PlayerOverlaySheet.EPG -> "Programme Guide"
                     PlayerOverlaySheet.NONE -> ""
@@ -775,6 +872,9 @@ fun PlayerScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
+                                            stream.qualityBadge?.let { q ->
+                                                QualityBadge(quality = q)
+                                            }
                                             MetadataPill(text = stream.streamFormatBadge, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
                                             MetadataPill(
                                                 text = if (stream.isHttps) "HTTPS" else "HTTP",
@@ -803,6 +903,213 @@ fun PlayerScreen(
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    PlayerOverlaySheet.RESOLUTION -> {
+                        val qualityVariants = remember(playerState.playableStreams) {
+                            playerState.playableStreams
+                                .filter { it.qualityBadge != null }
+                                .sortedByDescending { it.resolutionRank }
+                                .distinctBy { it.qualityBadge }
+                        }
+                        val siblingEditions = remember(playerState.channel, playerState.playlist) {
+                            val norm = playerState.channel.normalizedName
+                            if (norm.length < 2) emptyList()
+                            else {
+                                playerState.playlist
+                                    .filter { it.normalizedName == norm }
+                                    .sortedWith(
+                                        compareByDescending<ChannelEntity> {
+                                            when (it.effectiveQuality) {
+                                                "UHD / 4K" -> 4
+                                                "FHD" -> 3
+                                                "HD" -> 2
+                                                "SD" -> 1
+                                                else -> 0
+                                            }
+                                        }.thenBy { it.name.lowercase() }
+                                    )
+                            }
+                        }
+                        LazyColumn(
+                            contentPadding = PaddingValues(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (playback.videoTracks.size > 1) {
+                                item {
+                                    Text(
+                                        text = "Video Tracks (Current Stream)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
+                                }
+                                item {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (playback.isVideoAuto) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                controller.selectVideoTrack(null)
+                                                activeSheet = PlayerOverlaySheet.NONE
+                                            }
+                                            .testTag("resolution_option_auto")
+                                    ) {
+                                        Text(
+                                            text = "Auto (Adaptive)" + (playback.detectedQualityLabel?.let { " • $it" } ?: ""),
+                                            modifier = Modifier.padding(14.dp),
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                }
+                                items(playback.videoTracks, key = { it.id }) { vt ->
+                                    val selected = !playback.isVideoAuto && vt.isSelected
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                controller.selectVideoTrack(vt)
+                                                activeSheet = PlayerOverlaySheet.NONE
+                                            }
+                                            .testTag("resolution_option_${vt.height}p")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(vt.label, style = MaterialTheme.typography.bodyMedium)
+                                            if (selected) {
+                                                MetadataPill(
+                                                    text = "ACTIVE",
+                                                    containerColor = MaterialTheme.colorScheme.primary,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (qualityVariants.size > 1) {
+                                item {
+                                    Text(
+                                        text = "Channel Quality Feeds",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(
+                                            start = 4.dp,
+                                            end = 4.dp,
+                                            top = if (playback.videoTracks.size > 1) 10.dp else 2.dp,
+                                            bottom = 2.dp
+                                        )
+                                    )
+                                }
+                                items(qualityVariants, key = { "qv_${it.qualityBadge}_${it.url}" }) { stream ->
+                                    val isCurrent = playerState.selectedStream?.url == stream.url &&
+                                        playerState.selectedStream?.index == stream.index
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                        border = if (isCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                onSelectStream(stream)
+                                                activeSheet = PlayerOverlaySheet.NONE
+                                            }
+                                            .testTag("quality_feed_${stream.qualityBadge}")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                stream.qualityBadge?.let { QualityBadge(quality = it) }
+                                                MetadataPill(text = stream.streamFormatBadge)
+                                                if (isCurrent) {
+                                                    MetadataPill(
+                                                        text = "PLAYING",
+                                                        containerColor = MaterialTheme.colorScheme.primary,
+                                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = stream.displayLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (siblingEditions.size > 1) {
+                                item {
+                                    Text(
+                                        text = "Other Quality Editions",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(
+                                            start = 4.dp,
+                                            end = 4.dp,
+                                            top = if (playback.videoTracks.size > 1 || qualityVariants.size > 1) 10.dp else 2.dp,
+                                            bottom = 2.dp
+                                        )
+                                    )
+                                }
+                                items(siblingEditions, key = { "sib_${it.channelKey}" }) { ch ->
+                                    val isCurrent = ch.channelKey == playerState.channel.channelKey
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                        border = if (isCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                if (!isCurrent) onSelectChannel(ch)
+                                                activeSheet = PlayerOverlaySheet.NONE
+                                            }
+                                            .testTag("sibling_edition_${ch.originalId}")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                ch.effectiveQuality?.let { QualityBadge(quality = it) }
+                                                ch.effectiveLanguage?.let { MetadataPill(text = it) }
+                                                if (isCurrent) {
+                                                    MetadataPill(
+                                                        text = "PLAYING",
+                                                        containerColor = MaterialTheme.colorScheme.primary,
+                                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = ch.name,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
