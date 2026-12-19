@@ -60,12 +60,32 @@ object ClassificationEngine {
         "South Korea", "Brazil", "Mexico", "International"
     )
 
-    val KNOWN_LANGUAGES = listOf(
+    val ALLOWED_LANGUAGES = listOf("Telugu", "Hindi", "English")
+    private val ALLOWED_LANGUAGES_SET = setOf("telugu", "hindi", "english")
+
+    /** User-facing language list (only Telugu, Hindi, and English per user preference). */
+    val KNOWN_LANGUAGES = ALLOWED_LANGUAGES
+
+    /** Internal full list kept to accurately identify and exclude other languages before import. */
+    private val ALL_KNOWN_LANGUAGES = listOf(
         "Hindi", "Telugu", "Tamil", "Malayalam", "Kannada", "Bengali",
         "Marathi", "Gujarati", "Punjabi", "Odia", "Bhojpuri", "Assamese",
         "Urdu", "English", "Arabic", "French", "Spanish", "German",
         "Italian", "Portuguese", "Dutch", "Turkish", "Japanese", "Korean",
-        "Sinhala", "Malay", "International"
+        "Sinhala", "Malay", "Russian", "Polish", "Romanian", "Greek",
+        "Persian", "Thai", "Vietnamese", "Indonesian", "Chinese", "Hebrew",
+        "Swedish", "Norwegian", "Danish", "Finnish", "Czech", "Hungarian",
+        "Ukrainian", "International"
+    )
+
+    private val ALLOWED_LANGUAGE_TOKEN_REGEX = Regex(
+        """\b(telugu|hindi|english)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val EXCLUDED_LANGUAGE_TOKEN_REGEX = Regex(
+        """\b(tamil|malayalam|kannada|bengali|bangla|marathi|gujarati|punjabi|odia|oriya|bhojpuri|assamese|urdu|arabic|french|spanish|german|italian|portuguese|dutch|turkish|japanese|korean|sinhala|malay|russian|polish|romanian|greek|persian|farsi|thai|vietnamese|indonesian|chinese|mandarin|cantonese|hebrew|swedish|norwegian|danish|finnish|czech|hungarian|ukrainian|tagalog|nepali|konkani|manipuri)\b""",
+        RegexOption.IGNORE_CASE
     )
 
     val QUALITY_CATEGORIES = listOf(
@@ -230,7 +250,53 @@ object ClassificationEngine {
         if (code.isNullOrBlank()) return null
         val lower = code.trim().lowercase(Locale.ROOT)
         return LANGUAGE_CODE_MAP[lower]
-            ?: KNOWN_LANGUAGES.firstOrNull { it.equals(code.trim(), ignoreCase = true) }
+            ?: ALL_KNOWN_LANGUAGES.firstOrNull { it.equals(code.trim(), ignoreCase = true) }
+    }
+
+    /**
+     * True for Telugu, Hindi, English, or unknown/untagged languages.
+     * False for any other clearly identified language (e.g. Tamil, Malayalam, Arabic, Spanish).
+     */
+    fun isAllowedLanguage(language: String?): Boolean {
+        if (language.isNullOrBlank()) return true
+        val lower = language.trim().lowercase(Locale.ROOT)
+        if (lower == UNKNOWN.lowercase(Locale.ROOT) || lower == "international") return true
+        return lower in ALLOWED_LANGUAGES_SET
+    }
+
+    /** True when a bouquet/genre label explicitly names an excluded language and no allowed language. */
+    fun isExcludedLanguageLabel(label: String?): Boolean {
+        if (label.isNullOrBlank()) return false
+        return EXCLUDED_LANGUAGE_TOKEN_REGEX.containsMatchIn(label) &&
+            !ALLOWED_LANGUAGE_TOKEN_REGEX.containsMatchIn(label)
+    }
+
+    /**
+     * Determines whether a channel should be excluded under the Telugu/Hindi/English-only rule.
+     * Never excludes channels whose language is unknown/untagged unless the channel/bouquet name
+     * explicitly names an excluded language (and no allowed language).
+     */
+    fun shouldExcludeByLanguage(
+        detectedLanguage: String?,
+        suggestedLanguages: List<String>,
+        channelName: String,
+        bouquetOrCatalogName: String? = null
+    ): Boolean {
+        if (!detectedLanguage.isNullOrBlank() && !isAllowedLanguage(detectedLanguage)) {
+            return true
+        }
+        if (suggestedLanguages.isNotEmpty() && suggestedLanguages.none { isAllowedLanguage(it) }) {
+            return true
+        }
+        if (detectedLanguage.isNullOrBlank()) {
+            val combined = listOfNotNull(channelName, bouquetOrCatalogName).joinToString(" ")
+            if (EXCLUDED_LANGUAGE_TOKEN_REGEX.containsMatchIn(combined) &&
+                !ALLOWED_LANGUAGE_TOKEN_REGEX.containsMatchIn(combined)
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     fun normalizeGenre(raw: String?): String? {

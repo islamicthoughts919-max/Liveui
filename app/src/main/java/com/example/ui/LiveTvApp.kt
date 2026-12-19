@@ -29,8 +29,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -53,8 +55,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.db.ChannelEntity
+import com.example.ui.components.ChannelActionsDialog
+import com.example.ui.components.DeleteChannelConfirmDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassPanel
+import com.example.ui.components.HiddenChannelsDialog
 import com.example.ui.components.MobileBottomNavBar
 import com.example.ui.components.MobileDrawerContent
 import com.example.ui.components.TvNavigationRail
@@ -88,11 +93,16 @@ fun LiveTvApp(
     val refreshingAddonId by viewModel.refreshingAddonId.collectAsStateWithLifecycle()
     val showAddAddonDialog by viewModel.showAddAddonDialog.collectAsStateWithLifecycle()
     val broadcastScanState by viewModel.broadcastScanState.collectAsStateWithLifecycle()
+    val hiddenChannels by viewModel.hiddenChannels.collectAsStateWithLifecycle()
+    val lastHiddenChannel by viewModel.lastHiddenChannel.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var currentDestination by rememberSaveable { mutableStateOf(AppDestination.HOME) }
-    var editingChannelFromPlayer by remember { mutableStateOf<ChannelEntity?>(null) }
+    var editingChannel by remember { mutableStateOf<ChannelEntity?>(null) }
+    var actionTargetChannel by remember { mutableStateOf<ChannelEntity?>(null) }
+    var deleteConfirmChannel by remember { mutableStateOf<ChannelEntity?>(null) }
+    var showHiddenChannelsDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val isTvDevice = remember(context) {
         val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
@@ -104,6 +114,19 @@ fun LiveTvApp(
             snackbarHostState.showSnackbar(msg)
             viewModel.clearStatusMessage()
         }
+    }
+
+    LaunchedEffect(lastHiddenChannel) {
+        val hidden = lastHiddenChannel ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = "Hidden ${hidden.name}",
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Short
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.unhideChannel(hidden)
+        }
+        viewModel.clearLastHiddenChannel()
     }
 
     // Loading gate before Room/DataStore emit first state
@@ -155,16 +178,42 @@ fun LiveTvApp(
             onResolutionDetected = { key, q, res -> viewModel.onResolutionDetected(key, q, res) },
             onStreamStartedSuccessfully = { key, stream -> viewModel.onStreamStartedSuccessfully(key, stream) },
             onStreamFailed = { key, reason -> viewModel.onStreamPlaybackFailed(key, reason) },
-            onEditClassification = { editingChannelFromPlayer = it },
+            onEditClassification = { editingChannel = it },
+            onChannelOptions = { actionTargetChannel = it },
             onClose = { viewModel.closePlayer() }
         )
-        editingChannelFromPlayer?.let { ch ->
+        editingChannel?.let { ch ->
             ChannelClassificationDialog(
                 channel = ch,
-                onDismiss = { editingChannelFromPlayer = null },
-                onSave = { c, l, q, g ->
-                    viewModel.confirmClassification(ch.channelKey, c, l, q, g)
-                    editingChannelFromPlayer = null
+                onDismiss = { editingChannel = null },
+                onSave = { name, c, l, q, g ->
+                    viewModel.confirmClassification(ch.channelKey, c, l, q, g, name)
+                    editingChannel = null
+                }
+            )
+        }
+        actionTargetChannel?.let { ch ->
+            ChannelActionsDialog(
+                channel = ch,
+                showPlayAction = false,
+                onDismiss = { actionTargetChannel = null },
+                onToggleFavourite = { viewModel.toggleFavourite(ch) },
+                onEdit = { editingChannel = ch },
+                onHide = { viewModel.hideChannel(ch) },
+                onDelete = { deleteConfirmChannel = ch }
+            )
+        }
+        deleteConfirmChannel?.let { ch ->
+            DeleteChannelConfirmDialog(
+                channel = ch,
+                onDismiss = { deleteConfirmChannel = null },
+                onHideInstead = {
+                    deleteConfirmChannel = null
+                    viewModel.hideChannel(ch)
+                },
+                onConfirmDelete = {
+                    deleteConfirmChannel = null
+                    viewModel.deleteChannel(ch)
                 }
             )
         }
@@ -206,6 +255,7 @@ fun LiveTvApp(
                         state = state,
                         onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
                         onToggleFavourite = { viewModel.toggleFavourite(it) },
+                        onChannelLongClick = { actionTargetChannel = it },
                         onNavigate = { currentDestination = it },
                         onFilterCountry = { country ->
                             viewModel.updateFilters {
@@ -286,7 +336,8 @@ fun LiveTvApp(
                             onUpdateFilters = { viewModel.updateFilters(it) },
                             onClearFilters = { viewModel.clearFilters() },
                             onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
-                            onToggleFavourite = { viewModel.toggleFavourite(it) }
+                            onToggleFavourite = { viewModel.toggleFavourite(it) },
+                            onChannelLongClick = { actionTargetChannel = it }
                         )
                     }
 
@@ -347,6 +398,7 @@ fun LiveTvApp(
                             onClearFilters = { viewModel.clearFilters() },
                             onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
                             onToggleFavourite = { viewModel.toggleFavourite(it) },
+                            onChannelLongClick = { actionTargetChannel = it },
                             showSearchAndFilters = state.favourites.isNotEmpty(),
                             emptyTitle = "No favourite channels yet",
                             emptyMessage = "Tap the heart icon on any channel card or inside the player to pin it here."
@@ -367,7 +419,8 @@ fun LiveTvApp(
                             onUpdateFilters = { viewModel.updateFilters(it) },
                             onClearFilters = { viewModel.clearFilters() },
                             onPlayChannel = { ch, list -> viewModel.openChannel(ch, list) },
-                            onToggleFavourite = { viewModel.toggleFavourite(it) }
+                            onToggleFavourite = { viewModel.toggleFavourite(it) },
+                            onChannelLongClick = { actionTargetChannel = it }
                         )
                     }
 
@@ -377,7 +430,7 @@ fun LiveTvApp(
                         scanState = broadcastScanState,
                         onRunBroadcastScan = { viewModel.runBroadcastMappingScan() },
                         onConsolidateDuplicates = { viewModel.consolidateChannelsNow() },
-                        onConfirm = { key, c, l, q, g -> viewModel.confirmClassification(key, c, l, q, g) },
+                        onConfirm = { key, c, l, q, g, name -> viewModel.confirmClassification(key, c, l, q, g, name) },
                         onBulkConfirm = { viewModel.bulkConfirmChannels(it) },
                         onLeaveUnclassified = { viewModel.leaveUnclassified(it) },
                         onSkip = { viewModel.skipReview(it) },
@@ -403,6 +456,7 @@ fun LiveTvApp(
                         bouquetCount = state.bouquets.size,
                         channelCount = state.channels.size,
                         reviewCount = state.reviewRequiredChannels.size,
+                        hiddenCount = state.hiddenCount,
                         scanState = broadcastScanState,
                         onManageAddons = { currentDestination = AppDestination.ADDONS },
                         onOpenBouquets = { currentDestination = AppDestination.BOUQUETS },
@@ -410,6 +464,10 @@ fun LiveTvApp(
                         onRunBroadcastScan = { viewModel.runBroadcastMappingScan() },
                         onConsolidateDuplicates = { viewModel.consolidateChannelsNow() },
                         onOpenReviewCenter = { currentDestination = AppDestination.REVIEW },
+                        onOpenHiddenChannels = {
+                            viewModel.loadHiddenChannels()
+                            showHiddenChannelsDialog = true
+                        },
                         onDefaultQualityChange = { viewModel.setDefaultQuality(it) },
                         onAspectRatioChange = { viewModel.setAspectRatio(it) },
                         onAutoPlayNextChange = { viewModel.setAutoPlayNext(it) },
@@ -417,6 +475,7 @@ fun LiveTvApp(
                         onIncludeUnknownChange = { viewModel.setIncludeUnknownInFilters(it) },
                         onAutoEnrichChange = { viewModel.setAutoEnrichMetadata(it) },
                         onConfirmMediumChange = { viewModel.setConfirmMediumConfidence(it) },
+                        onOnlyAllowedLanguagesChange = { viewModel.setOnlyTeluguHindiEnglish(it) },
                         onClearRecent = { viewModel.clearRecentlyWatched() },
                         onCacheCleared = {
                             scope.launch { snackbarHostState.showSnackbar("Image cache cleared.") }
@@ -576,5 +635,57 @@ fun LiveTvApp(
                 )
             }
         }
+    }
+
+    actionTargetChannel?.let { ch ->
+        ChannelActionsDialog(
+            channel = ch,
+            showPlayAction = true,
+            onDismiss = { actionTargetChannel = null },
+            onPlay = { viewModel.openChannel(ch, state.channels) },
+            onToggleFavourite = { viewModel.toggleFavourite(ch) },
+            onEdit = { editingChannel = ch },
+            onHide = { viewModel.hideChannel(ch) },
+            onDelete = { deleteConfirmChannel = ch }
+        )
+    }
+
+    editingChannel?.let { ch ->
+        ChannelClassificationDialog(
+            channel = ch,
+            onDismiss = { editingChannel = null },
+            onSave = { name, c, l, q, g ->
+                viewModel.confirmClassification(ch.channelKey, c, l, q, g, name)
+                editingChannel = null
+            }
+        )
+    }
+
+    deleteConfirmChannel?.let { ch ->
+        DeleteChannelConfirmDialog(
+            channel = ch,
+            onDismiss = { deleteConfirmChannel = null },
+            onHideInstead = {
+                deleteConfirmChannel = null
+                viewModel.hideChannel(ch)
+            },
+            onConfirmDelete = {
+                deleteConfirmChannel = null
+                viewModel.deleteChannel(ch)
+            }
+        )
+    }
+
+    if (showHiddenChannelsDialog) {
+        HiddenChannelsDialog(
+            channels = hiddenChannels,
+            onDismiss = { showHiddenChannelsDialog = false },
+            onUnhide = { viewModel.unhideChannel(it) },
+            onDelete = { viewModel.deleteChannel(it) },
+            onUnhideAll = {
+                viewModel.unhideAllChannels()
+                showHiddenChannelsDialog = false
+            }
+        )
     }
 }

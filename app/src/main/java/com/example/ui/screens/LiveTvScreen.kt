@@ -67,6 +67,7 @@ fun LiveTvScreen(
     onClearFilters: () -> Unit,
     onPlayChannel: (ChannelEntity, List<ChannelEntity>) -> Unit,
     onToggleFavourite: (ChannelEntity) -> Unit,
+    onChannelLongClick: (ChannelEntity) -> Unit = {},
     showSearchAndFilters: Boolean = true,
     emptyTitle: String = "No matching channels",
     emptyMessage: String = "Try clearing one or more filters or enabling the Unknown option.",
@@ -342,6 +343,7 @@ fun LiveTvScreen(
                         channel = channel,
                         onClick = { onPlayChannel(channel, channels) },
                         onToggleFavourite = { onToggleFavourite(channel) },
+                        onLongClick = { onChannelLongClick(channel) },
                         compact = true
                     )
                 }

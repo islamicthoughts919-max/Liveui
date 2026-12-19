@@ -61,6 +61,7 @@ class ChannelRepository(
 
     val removedCandidates: Flow<List<ChannelEntity>> = channelDao.observeRemovedCandidates()
     val dismissedDuplicates: Flow<List<String>> = duplicateDao.observeDismissedKeys()
+    val hiddenChannelsCount: Flow<Int> = channelDao.observeHiddenChannelsCount()
 
     /**
      * Reads all visible channels in small 200-row pages so Android's 2MB CursorWindow limit
@@ -135,6 +136,38 @@ class ChannelRepository(
         channelDao.setFavourite(channel.channelKey, !channel.isFavourite)
     }
 
+    suspend fun setChannelHidden(channelKey: String, hidden: Boolean) = withContext(Dispatchers.IO) {
+        channelDao.setHidden(channelKey, hidden)
+    }
+
+    suspend fun unhideAllChannels() = withContext(Dispatchers.IO) {
+        channelDao.unhideAllChannels()
+    }
+
+    suspend fun loadAllHiddenChannelsPaged(): List<ChannelEntity> = withContext(Dispatchers.IO) {
+        val total = channelDao.countHiddenChannels()
+        if (total == 0) return@withContext emptyList()
+        val result = ArrayList<ChannelEntity>(total)
+        val pageSize = 200
+        var offset = 0
+        while (offset < total) {
+            val page = runCatching {
+                channelDao.getHiddenChannelsPage(pageSize, offset)
+            }.getOrDefault(emptyList())
+            if (page.isEmpty()) break
+            result.addAll(page)
+            offset += pageSize
+        }
+        result
+    }
+
+    suspend fun deleteChannel(channelKey: String) = withContext(Dispatchers.IO) {
+        channelSourceDao.deleteSourcesForChannel(channelKey)
+        programmeDao.deleteForChannel(channelKey)
+        channelDao.deleteMergedIntoChannel(channelKey)
+        channelDao.deleteChannelByKey(channelKey)
+    }
+
     suspend fun recordWatched(channelKey: String) = withContext(Dispatchers.IO) {
         channelDao.recordWatched(channelKey, System.currentTimeMillis())
     }
@@ -162,10 +195,14 @@ class ChannelRepository(
         country: String?,
         language: String?,
         quality: String?,
-        genres: List<String>? = null
+        genres: List<String>? = null,
+        name: String? = null
     ) = withContext(Dispatchers.IO) {
+        val current = channelDao.getChannelByKey(channelKey)
+        val resolvedName = name?.trim()?.takeIf { it.isNotEmpty() } ?: current?.name ?: return@withContext
         channelDao.saveUserClassification(
             key = channelKey,
+            name = resolvedName,
             country = country?.takeIf { it.isNotBlank() && !it.equals("Unknown", true) },
             language = language?.takeIf { it.isNotBlank() && !it.equals("Unknown", true) },
             quality = quality?.takeIf { it.isNotBlank() && !it.equals("Unknown", true) },
@@ -175,8 +212,10 @@ class ChannelRepository(
     }
 
     suspend fun leaveUnclassified(channelKey: String) = withContext(Dispatchers.IO) {
+        val current = channelDao.getChannelByKey(channelKey) ?: return@withContext
         channelDao.saveUserClassification(
             key = channelKey,
+            name = current.name,
             country = null,
             language = null,
             quality = null,

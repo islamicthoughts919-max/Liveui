@@ -213,7 +213,7 @@ class StartupCrashTest {
             FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
 
             val db = Room.databaseBuilder(context, LiveTvDatabase::class.java, dbName)
-                .addMigrations(LiveTvDatabase.MIGRATION_1_2)
+                .addMigrations(LiveTvDatabase.MIGRATION_1_2, LiveTvDatabase.MIGRATION_2_3)
                 .allowMainThreadQueries()
                 .build()
             val channels = db.channelDao().getVisibleChannels()
@@ -249,7 +249,7 @@ class StartupCrashTest {
             context.deleteDatabase(dbName)
 
             val db = Room.databaseBuilder(context, LiveTvDatabase::class.java, dbName)
-                .addMigrations(LiveTvDatabase.MIGRATION_1_2)
+                .addMigrations(LiveTvDatabase.MIGRATION_1_2, LiveTvDatabase.MIGRATION_2_3)
                 .addCallback(object : androidx.room.RoomDatabase.Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)
@@ -295,7 +295,7 @@ class StartupCrashTest {
 
             // Reopen to trigger onOpen blob sanitization on the pre-existing oversized DB
             val reopened = Room.databaseBuilder(context, LiveTvDatabase::class.java, dbName)
-                .addMigrations(LiveTvDatabase.MIGRATION_1_2)
+                .addMigrations(LiveTvDatabase.MIGRATION_1_2, LiveTvDatabase.MIGRATION_2_3)
                 .addCallback(object : androidx.room.RoomDatabase.Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)
@@ -328,6 +328,144 @@ class StartupCrashTest {
             assertEquals("https://example.com/logo/1.png", normalRow.logoUrl)
 
             reopened.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun channelHideRestoreAndDelete_workCorrectly() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dbName = "hide_delete_test.db"
+            context.deleteDatabase(dbName)
+
+            val db = Room.databaseBuilder(context, LiveTvDatabase::class.java, dbName)
+                .addMigrations(LiveTvDatabase.MIGRATION_1_2, LiveTvDatabase.MIGRATION_2_3)
+                .allowMainThreadQueries()
+                .build()
+
+            val ch1 = ChannelEntity(channelKey = "a1::tv::1", addonId = "a1", originalId = "1", contentType = "tv", name = "Channel One")
+            val ch2 = ChannelEntity(channelKey = "a1::tv::2", addonId = "a1", originalId = "2", contentType = "tv", name = "Channel Two")
+            val ch3 = ChannelEntity(channelKey = "a1::tv::3", addonId = "a1", originalId = "3", contentType = "tv", name = "Channel Three", mergedIntoKey = "a1::tv::2")
+            db.channelDao().upsertChannels(listOf(ch1, ch2, ch3))
+            db.channelSourceDao().upsertSources(
+                listOf(
+                    ChannelSourceEntity("s1", ch1.channelKey, "a1", "Test", "b1", "India", "1", "tv", ch1.name),
+                    ChannelSourceEntity("s2", ch2.channelKey, "a1", "Test", "b1", "India", "2", "tv", ch2.name)
+                )
+            )
+
+            val repo = com.example.data.repo.ChannelRepository(
+                apiClient = com.example.data.network.StremioApiClient(),
+                addonDao = db.addonDao(),
+                channelDao = db.channelDao(),
+                channelSourceDao = db.channelSourceDao(),
+                programmeDao = db.programmeDao(),
+                duplicateDao = db.duplicateDao()
+            )
+
+            // Hide channel 1
+            repo.setChannelHidden(ch1.channelKey, true)
+            assertEquals(1, repo.loadAllVisibleChannelsPaged().size)
+            assertEquals(1, repo.loadAllHiddenChannelsPaged().size)
+            assertEquals(1, repo.hiddenChannelsCount.first())
+            assertEquals(ch1.channelKey, repo.loadAllHiddenChannelsPaged().first().channelKey)
+
+            // Restore channel 1
+            repo.setChannelHidden(ch1.channelKey, false)
+            assertEquals(2, repo.loadAllVisibleChannelsPaged().size)
+            assertEquals(0, repo.hiddenChannelsCount.first())
+
+            // Hide both then restore all
+            repo.setChannelHidden(ch1.channelKey, true)
+            repo.setChannelHidden(ch2.channelKey, true)
+            assertEquals(0, repo.loadAllVisibleChannelsPaged().size)
+            assertEquals(2, repo.hiddenChannelsCount.first())
+            repo.unhideAllChannels()
+            assertEquals(2, repo.loadAllVisibleChannelsPaged().size)
+
+            // Delete channel 2 removes it, its sources, and merged child ch3
+            repo.deleteChannel(ch2.channelKey)
+            val remaining = repo.loadAllVisibleChannelsPaged()
+            assertEquals(1, remaining.size)
+            assertEquals(ch1.channelKey, remaining.first().channelKey)
+            assertEquals(0, db.channelSourceDao().getSourcesForChannel(ch2.channelKey).size)
+            assertEquals(null, db.channelDao().getChannelByKey(ch3.channelKey))
+
+            db.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun languageFilter_onlyKeepsTeluguHindiEnglishAndUntagged() {
+        val ce = com.example.data.classification.ClassificationEngine
+        assertEquals(listOf("Telugu", "Hindi", "English"), ce.KNOWN_LANGUAGES)
+
+        // Allowed
+        assertTrue(!ce.shouldExcludeByLanguage("Telugu", listOf("Telugu"), "ETV Telugu"))
+        assertTrue(!ce.shouldExcludeByLanguage("Hindi", listOf("Hindi"), "Star Plus HD"))
+        assertTrue(!ce.shouldExcludeByLanguage("English", listOf("English"), "BBC World News"))
+        assertTrue(!ce.shouldExcludeByLanguage(null, emptyList(), "Some Live Channel"))
+        assertTrue(!ce.shouldExcludeByLanguage(null, listOf("Tamil", "Hindi"), "Movie Mix"))
+
+        // Excluded
+        assertTrue(ce.shouldExcludeByLanguage("Tamil", listOf("Tamil"), "Sun TV"))
+        assertTrue(ce.shouldExcludeByLanguage("Arabic", listOf("Arabic"), "Al Jazeera"))
+        assertTrue(ce.shouldExcludeByLanguage(null, emptyList(), "Star Sports 1 Tamil"))
+        assertTrue(ce.shouldExcludeByLanguage(null, emptyList(), "News 24", "Clown IPTV · Malayalam"))
+        assertTrue(ce.shouldExcludeByLanguage(null, listOf("Spanish", "Portuguese"), "Sports EU"))
+        assertTrue(ce.isExcludedLanguageLabel("Tamil"))
+        assertTrue(ce.isExcludedLanguageLabel("Arabic Channels"))
+        assertTrue(!ce.isExcludedLanguageLabel("India"))
+        assertTrue(!ce.isExcludedLanguageLabel("Telugu"))
+    }
+
+    @Test
+    fun editChannelName_updatesAndLocksChannel() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dbName = "rename_channel_test.db"
+            context.deleteDatabase(dbName)
+
+            val db = Room.databaseBuilder(context, LiveTvDatabase::class.java, dbName)
+                .addMigrations(LiveTvDatabase.MIGRATION_1_2, LiveTvDatabase.MIGRATION_2_3)
+                .allowMainThreadQueries()
+                .build()
+
+            val original = ChannelEntity(
+                channelKey = "a1::tv::10",
+                addonId = "a1",
+                originalId = "10",
+                contentType = "tv",
+                name = "[IN] ETV HD Raw"
+            )
+            db.channelDao().upsertChannels(listOf(original))
+
+            val repo = com.example.data.repo.ChannelRepository(
+                apiClient = com.example.data.network.StremioApiClient(),
+                addonDao = db.addonDao(),
+                channelDao = db.channelDao(),
+                channelSourceDao = db.channelSourceDao(),
+                programmeDao = db.programmeDao(),
+                duplicateDao = db.duplicateDao()
+            )
+            repo.confirmClassification(
+                channelKey = original.channelKey,
+                country = "India",
+                language = "Telugu",
+                quality = "HD",
+                genres = listOf("Entertainment"),
+                name = "ETV Telugu HD"
+            )
+            val saved = db.channelDao().getChannelByKey(original.channelKey)!!
+            assertEquals("ETV Telugu HD", saved.name)
+            assertEquals("India", saved.effectiveCountry)
+            assertEquals("Telugu", saved.effectiveLanguage)
+            assertEquals("HD", saved.effectiveQuality)
+            assertTrue(saved.userConfirmed)
+
+            db.close()
             context.deleteDatabase(dbName)
         }
     }

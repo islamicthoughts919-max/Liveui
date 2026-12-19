@@ -67,7 +67,8 @@ data class BouquetEntity(
         Index(value = ["classificationStatus"]),
         Index(value = ["lastWatchedAtMs"]),
         Index(value = ["name"]),
-        Index(value = ["normalizedName"])
+        Index(value = ["normalizedName"]),
+        Index(value = ["isHidden"])
     ]
 )
 data class ChannelEntity(
@@ -122,6 +123,7 @@ data class ChannelEntity(
 
     // User library & playback state
     val isFavourite: Boolean = false,
+    val isHidden: Boolean = false,
     val lastWatchedAtMs: Long? = null,
     val watchCount: Int = 0,
     val lastWorkingStreamIndex: Int? = null,

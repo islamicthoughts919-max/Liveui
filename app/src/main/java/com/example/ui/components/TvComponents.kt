@@ -4,9 +4,11 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -218,11 +220,13 @@ fun ChannelLogoBox(
  * TV D-pad focus-aware Channel Card.
  * Displays ONLY confirmed/high-confidence metadata (never displays Unknown as confirmed).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChannelCard(
     channel: ChannelEntity,
     onClick: () -> Unit,
     onToggleFavourite: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     compact: Boolean = false
 ) {
@@ -244,7 +248,11 @@ fun ChannelCard(
             .onFocusChanged { isFocused = it.isFocused }
             .clip(RoundedCornerShape(16.dp))
             .focusable()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = "Channel options"
+            )
             .testTag("channel_card_${channel.originalId}"),
         shape = RoundedCornerShape(16.dp),
         color = if (isFocused) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,

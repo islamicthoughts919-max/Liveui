@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -140,6 +141,7 @@ fun PlayerScreen(
     onStreamStartedSuccessfully: (channelKey: String, stream: StremioStream) -> Unit,
     onStreamFailed: (channelKey: String, reason: String) -> Unit,
     onEditClassification: (ChannelEntity) -> Unit = {},
+    onChannelOptions: (ChannelEntity) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -500,6 +502,16 @@ fun PlayerScreen(
                             imageVector = if (playerState.channel.isFavourite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                             contentDescription = "Toggle favourite",
                             tint = if (playerState.channel.isFavourite) LiveCrimson else Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = { onChannelOptions(playerState.channel) },
+                        modifier = Modifier.testTag("player_channel_options_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "More channel options (hide or delete)",
+                            tint = Color.White
                         )
                     }
                     IconButton(

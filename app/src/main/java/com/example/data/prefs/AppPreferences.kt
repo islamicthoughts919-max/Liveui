@@ -29,7 +29,8 @@ data class UserPreferences(
     val lastChannelKey: String? = null,
     val includeUnknownInFilters: Boolean = false,
     val autoEnrichMetadata: Boolean = true,
-    val requireConfirmationForMediumConfidence: Boolean = true
+    val requireConfirmationForMediumConfidence: Boolean = true,
+    val onlyTeluguHindiEnglish: Boolean = true
 )
 
 class AppPreferences(private val context: Context) {
@@ -43,6 +44,7 @@ class AppPreferences(private val context: Context) {
         val INCLUDE_UNKNOWN = booleanPreferencesKey("include_unknown_in_filters")
         val AUTO_ENRICH_META = booleanPreferencesKey("auto_enrich_meta")
         val CONFIRM_MEDIUM = booleanPreferencesKey("confirm_medium_confidence")
+        val ONLY_TE_HI_EN = booleanPreferencesKey("only_telugu_hindi_english")
     }
 
     val preferences: Flow<UserPreferences> = context.liveTvDataStore.data
@@ -60,7 +62,8 @@ class AppPreferences(private val context: Context) {
             lastChannelKey = prefs[Keys.LAST_CHANNEL_KEY],
             includeUnknownInFilters = prefs[Keys.INCLUDE_UNKNOWN] ?: false,
             autoEnrichMetadata = prefs[Keys.AUTO_ENRICH_META] ?: true,
-            requireConfirmationForMediumConfidence = prefs[Keys.CONFIRM_MEDIUM] ?: true
+            requireConfirmationForMediumConfidence = prefs[Keys.CONFIRM_MEDIUM] ?: true,
+            onlyTeluguHindiEnglish = prefs[Keys.ONLY_TE_HI_EN] ?: true
         )
     }
 
@@ -97,6 +100,10 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setConfirmMediumConfidence(enabled: Boolean) {
         context.liveTvDataStore.edit { it[Keys.CONFIRM_MEDIUM] = enabled }
+    }
+
+    suspend fun setOnlyTeluguHindiEnglish(enabled: Boolean) {
+        context.liveTvDataStore.edit { it[Keys.ONLY_TE_HI_EN] = enabled }
     }
 
     suspend fun resetAll() {

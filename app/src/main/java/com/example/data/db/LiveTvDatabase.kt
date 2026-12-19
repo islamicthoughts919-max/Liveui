@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ProgrammeEntity::class,
         DismissedDuplicateEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class LiveTvDatabase : RoomDatabase() {
@@ -100,6 +100,25 @@ abstract class LiveTvDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val existingColumns = mutableSetOf<String>()
+                db.query("PRAGMA table_info(`channels`)").use { cursor ->
+                    val nameIdx = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0) {
+                            existingColumns.add(cursor.getString(nameIdx))
+                        }
+                    }
+                }
+                if ("isHidden" !in existingColumns) {
+                    db.execSQL("ALTER TABLE `channels` ADD COLUMN `isHidden` INTEGER NOT NULL DEFAULT 0")
+                }
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_channels_isHidden` ON `channels` (`isHidden`)")
+                sanitizeOversizedBlobs(db)
+            }
+        }
+
         internal fun sanitizeOversizedBlobs(db: SupportSQLiteDatabase) {
             runCatching {
                 db.execSQL("UPDATE `channels` SET `logoUrl` = NULL WHERE `logoUrl` IS NOT NULL AND (length(`logoUrl`) > 1024 OR `logoUrl` LIKE 'data:%')")
@@ -119,7 +138,7 @@ abstract class LiveTvDatabase : RoomDatabase() {
                 LiveTvDatabase::class.java,
                 "live_tv.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)

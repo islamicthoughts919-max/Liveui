@@ -40,6 +40,7 @@ data class AddonImportSummary(
     val updatedCount: Int,
     val removedCandidateCount: Int,
     val reviewRequiredCount: Int,
+    val excludedByLanguageCount: Int = 0,
     val warnings: List<String>
 )
 
@@ -71,6 +72,7 @@ class AddonRepository(
         report: ManifestCompatibilityReport,
         customName: String? = null,
         enrichMeta: Boolean = true,
+        onlyAllowedLanguages: Boolean = true,
         onProgress: (String) -> Unit = {}
     ): Result<AddonImportSummary> = withContext(Dispatchers.IO) {
         if (!report.isCompatible) {
@@ -101,7 +103,12 @@ class AddonRepository(
                 continue
             }
 
-            val genreOptions = catalog.genreOptions
+            val genreOptions = catalog.genreOptions.filterNot { opt ->
+                onlyAllowedLanguages && ClassificationEngine.isExcludedLanguageLabel(opt)
+            }
+            if (catalog.genreOptions.isNotEmpty() && genreOptions.isEmpty()) {
+                continue
+            }
             if (genreOptions.isNotEmpty()) {
                 // Treat every declared genre option as its own bouquet (like "Clown IPTV (tv) · India   26")
                 onProgress("Scanning ${genreOptions.size} bouquets in ${catalog.name}…")
@@ -214,6 +221,7 @@ class AddonRepository(
         var newlyAdded = 0
         var updated = 0
         var reviewRequired = 0
+        var excludedByLanguage = 0
         val seenKeys = mutableSetOf<String>()
         val programmeEntities = mutableListOf<ProgrammeEntity>()
         val sourceEntities = mutableListOf<ChannelSourceEntity>()
@@ -225,11 +233,27 @@ class AddonRepository(
             firstBouquetByMetaKey.putIfAbsent(mk, entry.bouquetKey)
         }
 
-        val entitiesToUpsert = enrichedByKey.values.map { meta ->
+        val keptMetaKeys = mutableSetOf<String>()
+        val entitiesToUpsert = enrichedByKey.values.mapNotNull { meta ->
             val channelKey = ChannelEntity.buildKey(resolvedAddonId, meta.type, meta.id)
-            seenKeys.add(channelKey)
             val existing = existingByKey[channelKey]
             val classified = ClassificationEngine.classify(meta)
+
+            if (onlyAllowedLanguages && existing?.userConfirmed != true &&
+                ClassificationEngine.shouldExcludeByLanguage(
+                    detectedLanguage = classified.language,
+                    suggestedLanguages = classified.suggestedLanguages,
+                    channelName = meta.name,
+                    bouquetOrCatalogName = meta.sourceCatalogName
+                )
+            ) {
+                excludedByLanguage++
+                return@mapNotNull null
+            }
+
+            seenKeys.add(channelKey)
+            val metaKey = "${meta.type.lowercase()}::${meta.id}"
+            keptMetaKeys.add(metaKey)
             val normalizedName = BroadcastMappingEngine.normalizeBaseChannelName(meta.name)
             val curated = BroadcastMappingEngine.matchCurated(meta.name)
 
@@ -265,13 +289,12 @@ class AddonRepository(
                 )
             }
 
-            val metaKey = "${meta.type.lowercase()}::${meta.id}"
             ChannelEntity(
                 channelKey = channelKey,
                 addonId = resolvedAddonId,
                 originalId = meta.id,
                 contentType = meta.type,
-                name = meta.name,
+                name = if (existing?.userConfirmed == true) existing.name else meta.name,
                 normalizedName = normalizedName,
                 officialName = curated?.officialName ?: existing?.officialName,
                 mappingSource = curated?.source ?: existing?.mappingSource,
@@ -306,6 +329,7 @@ class AddonRepository(
                 userQuality = existing?.userQuality,
                 userGenresCsv = existing?.userGenresCsv,
                 isFavourite = existing?.isFavourite ?: false,
+                isHidden = existing?.isHidden ?: false,
                 lastWatchedAtMs = existing?.lastWatchedAtMs,
                 watchCount = existing?.watchCount ?: 0,
                 lastWorkingStreamIndex = existing?.lastWorkingStreamIndex,
@@ -319,10 +343,14 @@ class AddonRepository(
             )
         }
 
-        // Record every bouquet-level source link
+        // Record every bouquet-level source link for kept channels only
+        val keptCountByBouquet = mutableMapOf<String, Int>()
         discoveredEntries.forEach { entry ->
+            val mk = "${entry.meta.type.lowercase()}::${entry.meta.id}"
+            if (mk !in keptMetaKeys) return@forEach
             val channelKey = ChannelEntity.buildKey(resolvedAddonId, entry.meta.type, entry.meta.id)
             val sourceKey = "$channelKey::${entry.bouquetKey}"
+            keptCountByBouquet[entry.bouquetKey] = (keptCountByBouquet[entry.bouquetKey] ?: 0) + 1
             sourceEntities.add(
                 ChannelSourceEntity(
                     sourceKey = sourceKey,
@@ -339,14 +367,19 @@ class AddonRepository(
             )
         }
 
+        val finalBouquets = bouquetEntities.mapNotNull { b ->
+            val count = keptCountByBouquet[b.bouquetKey] ?: 0
+            if (count == 0) null else b.copy(channelCount = count)
+        }
+
         val missingEntities = existingByKey.values
-            .filter { it.channelKey !in seenKeys && it.mergedIntoKey == null }
+            .filter { it.channelKey !in seenKeys && it.mergedIntoKey == null && !it.isHidden }
             .map { it.copy(missingFromLatestSync = true, updatedAtMs = now) }
 
         onProgress("Saving bouquets & consolidating sources…")
         bouquetDao.deleteBouquetsForAddon(resolvedAddonId)
-        if (bouquetEntities.isNotEmpty()) {
-            bouquetEntities.chunked(400).forEach { bouquetDao.upsertBouquets(it) }
+        if (finalBouquets.isNotEmpty()) {
+            finalBouquets.chunked(400).forEach { bouquetDao.upsertBouquets(it) }
         }
         if (entitiesToUpsert.isNotEmpty()) {
             entitiesToUpsert.chunked(400).forEach { channelDao.upsertChannels(it) }
@@ -380,7 +413,7 @@ class AddonRepository(
             supportsEpg = report.supportsEpg || programmeEntities.isNotEmpty(),
             resourcesJson = report.supportedResourceNames.joinToString(", "),
             typesJson = manifest.liveTvTypes.joinToString(", "),
-            catalogsCount = bouquetEntities.size.coerceAtLeast(report.liveTvCatalogs.size),
+            catalogsCount = finalBouquets.size.coerceAtLeast(report.liveTvCatalogs.size),
             channelCount = entitiesToUpsert.size,
             lastSyncTimeMs = now,
             lastSyncStatus = if (warnings.isEmpty()) "Synced" else "Synced with notices",
@@ -393,12 +426,13 @@ class AddonRepository(
             AddonImportSummary(
                 addon = addonEntity,
                 discoveredChannels = entitiesToUpsert.size,
-                bouquetCount = bouquetEntities.size,
+                bouquetCount = finalBouquets.size,
                 consolidatedCount = consolidatedCount,
                 newlyAddedCount = newlyAdded,
                 updatedCount = updated,
                 removedCandidateCount = missingEntities.size,
                 reviewRequiredCount = reviewRequired,
+                excludedByLanguageCount = excludedByLanguage,
                 warnings = warnings
             )
         )
@@ -503,6 +537,7 @@ class AddonRepository(
     suspend fun refreshAddon(
         addon: AddonEntity,
         enrichMeta: Boolean = true,
+        onlyAllowedLanguages: Boolean = true,
         onProgress: (String) -> Unit = {}
     ): Result<AddonImportSummary> = withContext(Dispatchers.IO) {
         onProgress("Connecting to ${addon.displayName}…")
@@ -516,6 +551,7 @@ class AddonRepository(
             report = reportResult.getOrThrow(),
             customName = addon.customName,
             enrichMeta = enrichMeta,
+            onlyAllowedLanguages = onlyAllowedLanguages,
             onProgress = onProgress
         )
     }

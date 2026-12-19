@@ -56,20 +56,29 @@ interface BouquetDao {
 
 @Dao
 interface ChannelDao {
-    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL ORDER BY name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL AND isHidden = 0 ORDER BY name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun getVisibleChannelsPage(limit: Int, offset: Int): List<ChannelEntity>
 
-    @Query("SELECT COUNT(*) FROM channels WHERE mergedIntoKey IS NULL")
+    @Query("SELECT COUNT(*) FROM channels WHERE mergedIntoKey IS NULL AND isHidden = 0")
     suspend fun countVisibleChannels(): Int
 
     /** Tiny single-row query so Room emits updates without loading the full table through one CursorWindow. */
-    @Query("SELECT COUNT(*) * 1000003 + COALESCE(SUM(isFavourite), 0) * 31 + COALESCE(MAX(updatedAtMs), 0) FROM channels")
+    @Query("SELECT COUNT(*) * 1000003 + COALESCE(SUM(isFavourite), 0) * 31 + COALESCE(SUM(isHidden), 0) * 997 + COALESCE(MAX(updatedAtMs), 0) FROM channels")
     fun observeChannelsChangeToken(): Flow<Long>
 
-    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL ORDER BY name COLLATE NOCASE ASC")
+    @Query("SELECT COUNT(*) FROM channels WHERE mergedIntoKey IS NULL AND isHidden = 1")
+    fun observeHiddenChannelsCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM channels WHERE mergedIntoKey IS NULL AND isHidden = 1")
+    suspend fun countHiddenChannels(): Int
+
+    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL AND isHidden = 1 ORDER BY name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun getHiddenChannelsPage(limit: Int, offset: Int): List<ChannelEntity>
+
+    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL AND isHidden = 0 ORDER BY name COLLATE NOCASE ASC")
     fun observeVisibleChannels(): Flow<List<ChannelEntity>>
 
-    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL")
+    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL AND isHidden = 0")
     suspend fun getVisibleChannels(): List<ChannelEntity>
 
     @Query("SELECT * FROM channels WHERE addonId = :addonId LIMIT :limit OFFSET :offset")
@@ -84,7 +93,7 @@ interface ChannelDao {
     @Query("SELECT * FROM channels WHERE channelKey = :key LIMIT 1")
     fun observeChannelByKey(key: String): Flow<ChannelEntity?>
 
-    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL AND missingFromLatestSync = 1 ORDER BY name COLLATE NOCASE ASC LIMIT 200")
+    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL AND isHidden = 0 AND missingFromLatestSync = 1 ORDER BY name COLLATE NOCASE ASC LIMIT 200")
     fun observeRemovedCandidates(): Flow<List<ChannelEntity>>
 
     @Query("UPDATE channels SET logoUrl = NULL WHERE logoUrl IS NOT NULL AND (length(logoUrl) > 1024 OR logoUrl LIKE 'data:%')")
@@ -108,6 +117,12 @@ interface ChannelDao {
     @Query("UPDATE channels SET isFavourite = :favourite WHERE channelKey = :key")
     suspend fun setFavourite(key: String, favourite: Boolean)
 
+    @Query("UPDATE channels SET isHidden = :hidden, updatedAtMs = :updatedAtMs WHERE channelKey = :key")
+    suspend fun setHidden(key: String, hidden: Boolean, updatedAtMs: Long = System.currentTimeMillis())
+
+    @Query("UPDATE channels SET isHidden = 0, updatedAtMs = :updatedAtMs WHERE isHidden = 1")
+    suspend fun unhideAllChannels(updatedAtMs: Long = System.currentTimeMillis())
+
     @Query("UPDATE channels SET lastWatchedAtMs = :timestampMs, watchCount = watchCount + 1, lastPlayFailureReason = NULL WHERE channelKey = :key")
     suspend fun recordWatched(key: String, timestampMs: Long)
 
@@ -126,6 +141,7 @@ interface ChannelDao {
     @Query(
         """
         UPDATE channels SET
+            name = :name,
             userConfirmed = 1,
             userCountry = :country,
             userLanguage = :language,
@@ -138,6 +154,7 @@ interface ChannelDao {
     )
     suspend fun saveUserClassification(
         key: String,
+        name: String,
         country: String?,
         language: String?,
         quality: String?,
@@ -164,6 +181,12 @@ interface ChannelDao {
 
     @Query("DELETE FROM channels WHERE missingFromLatestSync = 1")
     suspend fun deleteAllRemovedChannels()
+
+    @Query("DELETE FROM channels WHERE channelKey = :key")
+    suspend fun deleteChannelByKey(key: String)
+
+    @Query("DELETE FROM channels WHERE mergedIntoKey = :targetKey")
+    suspend fun deleteMergedIntoChannel(targetKey: String)
 
     @Query("DELETE FROM channels WHERE addonId = :addonId")
     suspend fun deleteChannelsForAddon(addonId: String)
@@ -197,6 +220,9 @@ interface ChannelSourceDao {
 
     @Query("UPDATE channel_sources SET channelKey = :targetKey WHERE channelKey = :oldKey")
     suspend fun reassignSources(oldKey: String, targetKey: String)
+
+    @Query("DELETE FROM channel_sources WHERE channelKey = :channelKey")
+    suspend fun deleteSourcesForChannel(channelKey: String)
 
     @Query("DELETE FROM channel_sources WHERE addonId = :addonId")
     suspend fun deleteSourcesForAddon(addonId: String)

@@ -59,6 +59,7 @@ fun HomeScreen(
     state: LiveTvUiState,
     onPlayChannel: (ChannelEntity, List<ChannelEntity>) -> Unit,
     onToggleFavourite: (ChannelEntity) -> Unit,
+    onChannelLongClick: (ChannelEntity) -> Unit = {},
     onNavigate: (AppDestination) -> Unit,
     onFilterCountry: (String) -> Unit,
     onFilterLanguage: (String) -> Unit,
@@ -114,7 +115,8 @@ fun HomeScreen(
                     ChannelHorizontalShelf(
                         channels = state.indianChannels.take(16),
                         onPlayChannel = { ch -> onPlayChannel(ch, state.indianChannels) },
-                        onToggleFavourite = onToggleFavourite
+                        onToggleFavourite = onToggleFavourite,
+                        onLongClick = onChannelLongClick
                     )
                 }
             }
@@ -174,7 +176,8 @@ fun HomeScreen(
                     ChannelHorizontalShelf(
                         channels = state.recentlyWatched,
                         onPlayChannel = { ch -> onPlayChannel(ch, state.recentlyWatched) },
-                        onToggleFavourite = onToggleFavourite
+                        onToggleFavourite = onToggleFavourite,
+                        onLongClick = onChannelLongClick
                     )
                 }
             }
@@ -193,7 +196,8 @@ fun HomeScreen(
                     ChannelHorizontalShelf(
                         channels = state.favourites.take(12),
                         onPlayChannel = { ch -> onPlayChannel(ch, state.favourites) },
-                        onToggleFavourite = onToggleFavourite
+                        onToggleFavourite = onToggleFavourite,
+                        onLongClick = onChannelLongClick
                     )
                 }
             }
@@ -211,7 +215,8 @@ fun HomeScreen(
                 ChannelHorizontalShelf(
                     channels = state.channels.take(16),
                     onPlayChannel = { ch -> onPlayChannel(ch, state.channels) },
-                    onToggleFavourite = onToggleFavourite
+                    onToggleFavourite = onToggleFavourite,
+                    onLongClick = onChannelLongClick
                 )
             }
         }
@@ -313,7 +318,8 @@ fun HomeScreen(
                     ChannelHorizontalShelf(
                         channels = state.hdChannels.take(12),
                         onPlayChannel = { ch -> onPlayChannel(ch, state.hdChannels) },
-                        onToggleFavourite = onToggleFavourite
+                        onToggleFavourite = onToggleFavourite,
+                        onLongClick = onChannelLongClick
                     )
                 }
             }
@@ -332,7 +338,8 @@ fun HomeScreen(
                     ChannelHorizontalShelf(
                         channels = state.sdChannels.take(12),
                         onPlayChannel = { ch -> onPlayChannel(ch, state.sdChannels) },
-                        onToggleFavourite = onToggleFavourite
+                        onToggleFavourite = onToggleFavourite,
+                        onLongClick = onChannelLongClick
                     )
                 }
             }
@@ -512,7 +519,8 @@ private fun ReviewRequiredBanner(
 private fun ChannelHorizontalShelf(
     channels: List<ChannelEntity>,
     onPlayChannel: (ChannelEntity) -> Unit,
-    onToggleFavourite: (ChannelEntity) -> Unit
+    onToggleFavourite: (ChannelEntity) -> Unit,
+    onLongClick: (ChannelEntity) -> Unit
 ) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = 20.dp),
@@ -523,6 +531,7 @@ private fun ChannelHorizontalShelf(
                 channel = channel,
                 onClick = { onPlayChannel(channel) },
                 onToggleFavourite = { onToggleFavourite(channel) },
+                onLongClick = { onLongClick(channel) },
                 modifier = Modifier.width(210.dp)
             )
         }

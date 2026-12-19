@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -62,6 +63,7 @@ fun SettingsScreen(
     bouquetCount: Int,
     channelCount: Int,
     reviewCount: Int,
+    hiddenCount: Int,
     scanState: BroadcastScanState,
     onManageAddons: () -> Unit,
     onOpenBouquets: () -> Unit,
@@ -69,6 +71,7 @@ fun SettingsScreen(
     onRunBroadcastScan: () -> Unit,
     onConsolidateDuplicates: () -> Unit,
     onOpenReviewCenter: () -> Unit,
+    onOpenHiddenChannels: () -> Unit,
     onDefaultQualityChange: (String) -> Unit,
     onAspectRatioChange: (AspectRatioMode) -> Unit,
     onAutoPlayNextChange: (Boolean) -> Unit,
@@ -76,6 +79,7 @@ fun SettingsScreen(
     onIncludeUnknownChange: (Boolean) -> Unit,
     onAutoEnrichChange: (Boolean) -> Unit,
     onConfirmMediumChange: (Boolean) -> Unit,
+    onOnlyAllowedLanguagesChange: (Boolean) -> Unit,
     onClearRecent: () -> Unit,
     onCacheCleared: () -> Unit,
     onResetAllData: () -> Unit,
@@ -151,6 +155,12 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             SettingsCard {
                 SettingsToggleRow(
+                    title = "Only Telugu, Hindi & English",
+                    subtitle = "Automatically excludes other languages before importing and hides them from the library.",
+                    checked = preferences.onlyTeluguHindiEnglish,
+                    onCheckedChange = onOnlyAllowedLanguagesChange
+                )
+                SettingsToggleRow(
                     title = "Auto-enrich missing metadata",
                     subtitle = "Query the add-on's meta resource during sync when available.",
                     checked = preferences.autoEnrichMetadata,
@@ -221,6 +231,12 @@ fun SettingsScreen(
             SettingsSectionTitle("Storage & Privacy")
             Spacer(Modifier.height(8.dp))
             SettingsCard {
+                SettingsActionRow(
+                    title = "Hidden channels",
+                    subtitle = if (hiddenCount > 0) "$hiddenCount hidden channel(s) — tap to restore or delete" else "No hidden channels (long-press any channel to hide)",
+                    icon = Icons.Rounded.VisibilityOff,
+                    onClick = onOpenHiddenChannels
+                )
                 SettingsActionRow(
                     title = "Clear recently watched",
                     subtitle = "Removes your local watch history strip from Home",

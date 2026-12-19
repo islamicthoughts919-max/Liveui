@@ -106,6 +106,7 @@ data class LiveTvUiState(
     val bouquetChannelKeys: Map<String, Set<String>> = emptyMap(),
     val removedCandidates: List<ChannelEntity> = emptyList(),
     val duplicateCandidates: List<DuplicateCandidate> = emptyList(),
+    val hiddenCount: Int = 0,
     val preferences: UserPreferences = UserPreferences(),
     val isInitialLoaded: Boolean = false,
     val loadError: String? = null
@@ -169,6 +170,7 @@ data class LiveTvUiState(
 private data class ExtraDbBundle(
     val removed: List<ChannelEntity>,
     val dismissed: List<String>,
+    val hiddenCount: Int,
     val prefs: UserPreferences
 )
 
@@ -181,8 +183,9 @@ class LiveTvViewModel(
     private val extraBundleFlow = combine(
         channelRepository.removedCandidates,
         channelRepository.dismissedDuplicates,
+        channelRepository.hiddenChannelsCount,
         appPreferences.preferences
-    ) { removed, dismissed, prefs -> ExtraDbBundle(removed, dismissed, prefs) }
+    ) { removed, dismissed, hiddenCount, prefs -> ExtraDbBundle(removed, dismissed, hiddenCount, prefs) }
 
     val uiState: StateFlow<LiveTvUiState> = combine(
         addonRepository.addons,
@@ -191,8 +194,20 @@ class LiveTvViewModel(
         channelRepository.allBouquetLinks,
         extraBundleFlow
     ) { addons, bouquets, channels, bouquetLinks, extra ->
+        val filteredChannels = if (extra.prefs.onlyTeluguHindiEnglish) {
+            channels.filter { ch ->
+                ch.userConfirmed || !ClassificationEngine.shouldExcludeByLanguage(
+                    detectedLanguage = ch.effectiveLanguage,
+                    suggestedLanguages = ch.suggestedLanguages,
+                    channelName = ch.name,
+                    bouquetOrCatalogName = ch.sourceCatalogName
+                )
+            }
+        } else {
+            channels
+        }
         val candidates = runCatching {
-            DuplicateDetector.findCandidates(channels, extra.dismissed.toSet())
+            DuplicateDetector.findCandidates(filteredChannels, extra.dismissed.toSet())
         }.getOrDefault(emptyList())
         val bouquetMap = mutableMapOf<String, MutableSet<String>>()
         bouquetLinks.forEach { link ->
@@ -201,10 +216,11 @@ class LiveTvViewModel(
         LiveTvUiState(
             addons = addons,
             bouquets = bouquets,
-            channels = channels,
+            channels = filteredChannels,
             bouquetChannelKeys = bouquetMap,
             removedCandidates = extra.removed,
             duplicateCandidates = candidates,
+            hiddenCount = extra.hiddenCount,
             preferences = extra.prefs,
             isInitialLoaded = true
         )
@@ -248,10 +264,20 @@ class LiveTvViewModel(
     private val _showAddAddonDialog = MutableStateFlow(false)
     val showAddAddonDialog: StateFlow<Boolean> = _showAddAddonDialog.asStateFlow()
 
+    private val _hiddenChannels = MutableStateFlow<List<ChannelEntity>>(emptyList())
+    val hiddenChannels: StateFlow<List<ChannelEntity>> = _hiddenChannels.asStateFlow()
+
+    private val _lastHiddenChannel = MutableStateFlow<ChannelEntity?>(null)
+    val lastHiddenChannel: StateFlow<ChannelEntity?> = _lastHiddenChannel.asStateFlow()
+
     private var currentEpgJob: kotlinx.coroutines.Job? = null
 
     fun clearStatusMessage() {
         _statusMessage.value = null
+    }
+
+    fun clearLastHiddenChannel() {
+        _lastHiddenChannel.value = null
     }
 
     fun openAddAddonDialog() {
@@ -296,6 +322,7 @@ class LiveTvViewModel(
                 report = report,
                 customName = customName,
                 enrichMeta = uiState.value.preferences.autoEnrichMetadata,
+                onlyAllowedLanguages = uiState.value.preferences.onlyTeluguHindiEnglish,
                 onProgress = { msg -> _connectionState.value = ConnectionStepState.Importing(msg) }
             )
             result.fold(
@@ -305,8 +332,11 @@ class LiveTvViewModel(
                     val mergedNote = if (summary.consolidatedCount > 0) {
                         ", ${summary.consolidatedCount} duplicates combined"
                     } else ""
+                    val langNote = if (summary.excludedByLanguageCount > 0) {
+                        ", ${summary.excludedByLanguageCount} other-language skipped"
+                    } else ""
                     _statusMessage.value =
-                        "Connected ${summary.addon.displayName}: ${summary.bouquetCount} bouquet(s), ${summary.discoveredChannels} channel(s)$mergedNote."
+                        "Connected ${summary.addon.displayName}: ${summary.bouquetCount} bouquet(s), ${summary.discoveredChannels} channel(s)$mergedNote$langNote."
                 },
                 onFailure = { error ->
                     _connectionState.value = ConnectionStepState.Error(
@@ -323,15 +353,19 @@ class LiveTvViewModel(
             _refreshingAddonId.value = addon.addonId
             val res = addonRepository.refreshAddon(
                 addon = addon,
-                enrichMeta = uiState.value.preferences.autoEnrichMetadata
+                enrichMeta = uiState.value.preferences.autoEnrichMetadata,
+                onlyAllowedLanguages = uiState.value.preferences.onlyTeluguHindiEnglish
             )
             res.fold(
                 onSuccess = { summary ->
                     val mergedNote = if (summary.consolidatedCount > 0) {
                         ", ${summary.consolidatedCount} combined"
                     } else ""
+                    val langNote = if (summary.excludedByLanguageCount > 0) {
+                        ", ${summary.excludedByLanguageCount} other-language skipped"
+                    } else ""
                     _statusMessage.value =
-                        "Refreshed ${addon.displayName}: ${summary.bouquetCount} bouquet(s), ${summary.newlyAddedCount} new$mergedNote."
+                        "Refreshed ${addon.displayName}: ${summary.bouquetCount} bouquet(s), ${summary.newlyAddedCount} new$mergedNote$langNote."
                 },
                 onFailure = { err ->
                     _statusMessage.value =
@@ -353,7 +387,8 @@ class LiveTvViewModel(
                 _refreshingAddonId.value = addon.addonId
                 addonRepository.refreshAddon(
                     addon = addon,
-                    enrichMeta = uiState.value.preferences.autoEnrichMetadata
+                    enrichMeta = uiState.value.preferences.autoEnrichMetadata,
+                    onlyAllowedLanguages = uiState.value.preferences.onlyTeluguHindiEnglish
                 )
             }
             _refreshingAddonId.value = null
@@ -532,16 +567,78 @@ class LiveTvViewModel(
         }
     }
 
+    fun hideChannel(channel: ChannelEntity) {
+        viewModelScope.launch {
+            channelRepository.setChannelHidden(channel.channelKey, true)
+            if (_activePlayer.value?.channel?.channelKey == channel.channelKey) {
+                closePlayer()
+            }
+            _lastHiddenChannel.value = channel
+            if (_hiddenChannels.value.isNotEmpty()) {
+                _hiddenChannels.value = channelRepository.loadAllHiddenChannelsPaged()
+            }
+        }
+    }
+
+    fun unhideChannel(channel: ChannelEntity) {
+        viewModelScope.launch {
+            channelRepository.setChannelHidden(channel.channelKey, false)
+            _hiddenChannels.value = channelRepository.loadAllHiddenChannelsPaged()
+            _statusMessage.value = "Restored ${channel.name}."
+        }
+    }
+
+    fun unhideAllChannels() {
+        viewModelScope.launch {
+            channelRepository.unhideAllChannels()
+            _hiddenChannels.value = emptyList()
+            _statusMessage.value = "All hidden channels restored."
+        }
+    }
+
+    fun loadHiddenChannels() {
+        viewModelScope.launch {
+            _hiddenChannels.value = channelRepository.loadAllHiddenChannelsPaged()
+        }
+    }
+
+    fun deleteChannel(channel: ChannelEntity) {
+        viewModelScope.launch {
+            channelRepository.deleteChannel(channel.channelKey)
+            if (_activePlayer.value?.channel?.channelKey == channel.channelKey) {
+                closePlayer()
+            }
+            _hiddenChannels.value = channelRepository.loadAllHiddenChannelsPaged()
+            _statusMessage.value = "Deleted ${channel.name} from your library."
+        }
+    }
+
     fun confirmClassification(
         channelKey: String,
         country: String?,
         language: String?,
         quality: String?,
-        genres: List<String>? = null
+        genres: List<String>? = null,
+        name: String? = null
     ) {
         viewModelScope.launch {
-            channelRepository.confirmClassification(channelKey, country, language, quality, genres)
-            _statusMessage.value = "Classification saved and locked across refreshes."
+            val cleanName = name?.trim()?.takeIf { it.isNotEmpty() }
+            channelRepository.confirmClassification(channelKey, country, language, quality, genres, cleanName)
+            _activePlayer.update { state ->
+                if (state?.channel?.channelKey == channelKey) {
+                    state.copy(
+                        channel = state.channel.copy(
+                            name = cleanName ?: state.channel.name,
+                            userConfirmed = true,
+                            userCountry = country,
+                            userLanguage = language,
+                            userQuality = quality,
+                            userGenresCsv = genres?.joinToString("|")
+                        )
+                    )
+                } else state
+            }
+            _statusMessage.value = "Channel saved and locked across refreshes."
         }
     }
 
@@ -731,6 +828,10 @@ class LiveTvViewModel(
 
     fun setConfirmMediumConfidence(enabled: Boolean) {
         viewModelScope.launch { appPreferences.setConfirmMediumConfidence(enabled) }
+    }
+
+    fun setOnlyTeluguHindiEnglish(enabled: Boolean) {
+        viewModelScope.launch { appPreferences.setOnlyTeluguHindiEnglish(enabled) }
     }
 
     fun resetAllAppData() {

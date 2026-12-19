@@ -37,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -67,7 +68,7 @@ fun ReviewCenterScreen(
     scanState: BroadcastScanState,
     onRunBroadcastScan: () -> Unit,
     onConsolidateDuplicates: () -> Unit,
-    onConfirm: (channelKey: String, country: String?, language: String?, quality: String?, genres: List<String>?) -> Unit,
+    onConfirm: (channelKey: String, country: String?, language: String?, quality: String?, genres: List<String>?, name: String?) -> Unit,
     onBulkConfirm: (List<ChannelEntity>) -> Unit,
     onLeaveUnclassified: (String) -> Unit,
     onSkip: (String) -> Unit,
@@ -238,7 +239,8 @@ fun ReviewCenterScreen(
                                     channel.autoCountry ?: channel.suggestedCountries.singleOrNull(),
                                     channel.autoLanguage ?: channel.suggestedLanguages.singleOrNull(),
                                     channel.advertisedQuality ?: channel.suggestedQualities.singleOrNull(),
-                                    channel.effectiveGenres.ifEmpty { null }
+                                    channel.effectiveGenres.ifEmpty { null },
+                                    null
                                 )
                             },
                             onEdit = { editingChannel = channel },
@@ -278,8 +280,8 @@ fun ReviewCenterScreen(
         ChannelClassificationDialog(
             channel = channel,
             onDismiss = { editingChannel = null },
-            onSave = { c, l, q, g ->
-                onConfirm(channel.channelKey, c, l, q, g)
+            onSave = { name, c, l, q, g ->
+                onConfirm(channel.channelKey, c, l, q, g, name)
                 editingChannel = null
             }
         )
@@ -495,44 +497,55 @@ private fun DuplicateCard(
 fun ChannelClassificationDialog(
     channel: ChannelEntity,
     onDismiss: () -> Unit,
-    onSave: (country: String?, language: String?, quality: String?, genres: List<String>?) -> Unit
+    onSave: (name: String, country: String?, language: String?, quality: String?, genres: List<String>?) -> Unit
 ) {
-    var selectedCountry by remember {
+    var editedName by remember(channel.channelKey) { mutableStateOf(channel.name) }
+    var selectedCountry by remember(channel.channelKey) {
         mutableStateOf(
             channel.effectiveCountry
                 ?: channel.suggestedCountries.firstOrNull()
                 ?: ClassificationEngine.UNKNOWN
         )
     }
-    var selectedLanguage by remember {
+    var selectedLanguage by remember(channel.channelKey) {
         mutableStateOf(
             channel.effectiveLanguage
                 ?: channel.suggestedLanguages.firstOrNull()
                 ?: ClassificationEngine.UNKNOWN
         )
     }
-    var selectedQuality by remember {
+    var selectedQuality by remember(channel.channelKey) {
         mutableStateOf(
             channel.effectiveQuality
                 ?: channel.suggestedQualities.firstOrNull()
                 ?: ClassificationEngine.UNKNOWN
         )
     }
-    var selectedGenres by remember {
+    var selectedGenres by remember(channel.channelKey) {
         mutableStateOf(channel.effectiveGenres.toSet())
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Classify ${channel.name}") },
+        title = { Text("Edit Channel") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(380.dp)
+                    .height(420.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                OutlinedTextField(
+                    value = editedName,
+                    onValueChange = { editedName = it },
+                    label = { Text("Channel name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_channel_name_input")
+                )
+
                 Text(
                     "Country",
                     style = MaterialTheme.typography.labelLarge,
@@ -600,13 +613,16 @@ fun ChannelClassificationDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    val finalName = editedName.trim().ifBlank { channel.name }
                     onSave(
+                        finalName,
                         selectedCountry.takeIf { it != ClassificationEngine.UNKNOWN },
                         selectedLanguage.takeIf { it != ClassificationEngine.UNKNOWN },
                         selectedQuality.takeIf { it != ClassificationEngine.UNKNOWN },
                         selectedGenres.toList()
                     )
-                }
+                },
+                modifier = Modifier.testTag("save_channel_edits_button")
             ) {
                 Text("Save & Lock")
             }
