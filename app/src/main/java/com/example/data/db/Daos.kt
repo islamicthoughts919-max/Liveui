@@ -7,6 +7,11 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+data class BouquetChannelLink(
+    val channelKey: String,
+    val bouquetKey: String
+)
+
 @Dao
 interface AddonDao {
     @Query("SELECT * FROM addons ORDER BY createdAtMs ASC")
@@ -51,11 +56,24 @@ interface BouquetDao {
 
 @Dao
 interface ChannelDao {
+    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL ORDER BY name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun getVisibleChannelsPage(limit: Int, offset: Int): List<ChannelEntity>
+
+    @Query("SELECT COUNT(*) FROM channels WHERE mergedIntoKey IS NULL")
+    suspend fun countVisibleChannels(): Int
+
+    /** Tiny single-row query so Room emits updates without loading the full table through one CursorWindow. */
+    @Query("SELECT COUNT(*) * 1000003 + COALESCE(SUM(isFavourite), 0) * 31 + COALESCE(MAX(updatedAtMs), 0) FROM channels")
+    fun observeChannelsChangeToken(): Flow<Long>
+
     @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL ORDER BY name COLLATE NOCASE ASC")
     fun observeVisibleChannels(): Flow<List<ChannelEntity>>
 
     @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL")
     suspend fun getVisibleChannels(): List<ChannelEntity>
+
+    @Query("SELECT * FROM channels WHERE addonId = :addonId LIMIT :limit OFFSET :offset")
+    suspend fun getChannelsForAddonPage(addonId: String, limit: Int, offset: Int): List<ChannelEntity>
 
     @Query("SELECT * FROM channels WHERE addonId = :addonId")
     suspend fun getChannelsForAddon(addonId: String): List<ChannelEntity>
@@ -66,8 +84,20 @@ interface ChannelDao {
     @Query("SELECT * FROM channels WHERE channelKey = :key LIMIT 1")
     fun observeChannelByKey(key: String): Flow<ChannelEntity?>
 
-    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL AND missingFromLatestSync = 1 ORDER BY name COLLATE NOCASE ASC")
+    @Query("SELECT * FROM channels WHERE mergedIntoKey IS NULL AND missingFromLatestSync = 1 ORDER BY name COLLATE NOCASE ASC LIMIT 200")
     fun observeRemovedCandidates(): Flow<List<ChannelEntity>>
+
+    @Query("UPDATE channels SET logoUrl = NULL WHERE logoUrl IS NOT NULL AND (length(logoUrl) > 1024 OR logoUrl LIKE 'data:%')")
+    suspend fun stripOversizedLogos()
+
+    @Query("UPDATE channels SET description = substr(description, 1, 300) WHERE description IS NOT NULL AND length(description) > 300")
+    suspend fun trimOversizedDescriptions()
+
+    @Query("UPDATE channels SET evidence = substr(evidence, 1, 300) WHERE length(evidence) > 300")
+    suspend fun trimOversizedEvidence()
+
+    @Query("UPDATE channels SET uncertaintyReason = substr(uncertaintyReason, 1, 300) WHERE uncertaintyReason IS NOT NULL AND length(uncertaintyReason) > 300")
+    suspend fun trimOversizedUncertainty()
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChannels(channels: List<ChannelEntity>)
@@ -149,6 +179,15 @@ interface ChannelSourceDao {
 
     @Query("SELECT * FROM channel_sources WHERE bouquetKey = :bouquetKey")
     suspend fun getSourcesForBouquet(bouquetKey: String): List<ChannelSourceEntity>
+
+    @Query("SELECT COUNT(*) FROM channel_sources")
+    fun observeSourcesChangeToken(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM channel_sources WHERE bouquetKey IS NOT NULL")
+    suspend fun countBouquetLinks(): Int
+
+    @Query("SELECT channelKey, bouquetKey FROM channel_sources WHERE bouquetKey IS NOT NULL ORDER BY sourceKey ASC LIMIT :limit OFFSET :offset")
+    suspend fun getBouquetLinksPage(limit: Int, offset: Int): List<BouquetChannelLink>
 
     @Query("SELECT * FROM channel_sources")
     fun observeAllSources(): Flow<List<ChannelSourceEntity>>

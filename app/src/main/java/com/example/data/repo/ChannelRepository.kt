@@ -5,6 +5,7 @@ import com.example.data.classification.ClassificationEngine
 import com.example.data.classification.ClassificationStatus
 import com.example.data.classification.RegistryScanResult
 import com.example.data.db.AddonDao
+import com.example.data.db.BouquetChannelLink
 import com.example.data.db.ChannelDao
 import com.example.data.db.ChannelEntity
 import com.example.data.db.ChannelSourceDao
@@ -16,10 +17,12 @@ import com.example.data.db.ProgrammeEntity
 import com.example.data.network.StremioApiClient
 import com.example.data.network.StremioStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -48,10 +51,80 @@ class ChannelRepository(
     private val programmeDao: ProgrammeDao,
     private val duplicateDao: DuplicateDao
 ) {
-    val visibleChannels: Flow<List<ChannelEntity>> = channelDao.observeVisibleChannels()
-    val allChannelSources: Flow<List<ChannelSourceEntity>> = channelSourceDao.observeAllSources()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val visibleChannels: Flow<List<ChannelEntity>> = channelDao.observeChannelsChangeToken()
+        .mapLatest { loadAllVisibleChannelsPaged() }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val allBouquetLinks: Flow<List<BouquetChannelLink>> = channelSourceDao.observeSourcesChangeToken()
+        .mapLatest { loadAllBouquetLinksPaged() }
+
     val removedCandidates: Flow<List<ChannelEntity>> = channelDao.observeRemovedCandidates()
     val dismissedDuplicates: Flow<List<String>> = duplicateDao.observeDismissedKeys()
+
+    /**
+     * Reads all visible channels in small 200-row pages so Android's 2MB CursorWindow limit
+     * can never crash startup even with thousands of channels or large text fields.
+     */
+    suspend fun loadAllVisibleChannelsPaged(): List<ChannelEntity> = withContext(Dispatchers.IO) {
+        val total = channelDao.countVisibleChannels()
+        if (total == 0) return@withContext emptyList()
+        val result = ArrayList<ChannelEntity>(total)
+        val pageSize = 200
+        var offset = 0
+        while (offset < total) {
+            val page = try {
+                channelDao.getVisibleChannelsPage(pageSize, offset)
+            } catch (_: Exception) {
+                // Retry in smaller chunks down to single rows to isolate any oversized record
+                readVisibleChannelsSafely(offset, minOf(pageSize, total - offset))
+            }
+            if (page.isEmpty()) break
+            result.addAll(page)
+            offset += pageSize
+        }
+        result
+    }
+
+    private suspend fun readVisibleChannelsSafely(startOffset: Int, count: Int): List<ChannelEntity> {
+        val collected = ArrayList<ChannelEntity>(count)
+        var pos = startOffset
+        val end = startOffset + count
+        while (pos < end) {
+            val chunk = minOf(20, end - pos)
+            val rows = try {
+                channelDao.getVisibleChannelsPage(chunk, pos)
+            } catch (_: Exception) {
+                val singles = mutableListOf<ChannelEntity>()
+                for (i in pos until pos + chunk) {
+                    runCatching { channelDao.getVisibleChannelsPage(1, i) }
+                        .getOrNull()
+                        ?.let { singles.addAll(it) }
+                }
+                singles
+            }
+            collected.addAll(rows)
+            pos += chunk
+        }
+        return collected
+    }
+
+    suspend fun loadAllBouquetLinksPaged(): List<BouquetChannelLink> = withContext(Dispatchers.IO) {
+        val total = channelSourceDao.countBouquetLinks()
+        if (total == 0) return@withContext emptyList()
+        val result = ArrayList<BouquetChannelLink>(total)
+        val pageSize = 1000
+        var offset = 0
+        while (offset < total) {
+            val page = runCatching {
+                channelSourceDao.getBouquetLinksPage(pageSize, offset)
+            }.getOrDefault(emptyList())
+            if (page.isEmpty()) break
+            result.addAll(page)
+            offset += pageSize
+        }
+        result
+    }
 
     fun observeChannel(channelKey: String): Flow<ChannelEntity?> = channelDao.observeChannelByKey(channelKey)
 
@@ -148,7 +221,7 @@ class ChannelRepository(
     suspend fun runOfficialBroadcastMappingScan(
         onProgress: (done: Int, total: Int, status: String) -> Unit = { _, _, _ -> }
     ): RegistryScanResult = withContext(Dispatchers.IO) {
-        val channels = channelDao.getVisibleChannels()
+        val channels = loadAllVisibleChannelsPaged()
         val total = channels.size
         onProgress(0, total, "Connecting to official broadcast registry…")
         val onlineRegistry = BroadcastMappingEngine.fetchOnlineOfficialRegistry(apiClient.okHttpClient)
@@ -228,7 +301,9 @@ class ChannelRepository(
         }
 
         if (updates.isNotEmpty()) {
-            channelDao.upsertChannels(updates)
+            updates.chunked(400).forEach { batch ->
+                channelDao.upsertChannels(batch)
+            }
         }
 
         RegistryScanResult(

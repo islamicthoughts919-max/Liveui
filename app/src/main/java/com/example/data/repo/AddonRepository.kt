@@ -209,7 +209,7 @@ class AddonRepository(
             uniqueMetaById
         }
 
-        val existingByKey = channelDao.getChannelsForAddon(resolvedAddonId).associateBy { it.channelKey }
+        val existingByKey = loadChannelsForAddonPaged(resolvedAddonId).associateBy { it.channelKey }
         val now = System.currentTimeMillis()
         var newlyAdded = 0
         var updated = 0
@@ -275,8 +275,8 @@ class AddonRepository(
                 normalizedName = normalizedName,
                 officialName = curated?.officialName ?: existing?.officialName,
                 mappingSource = curated?.source ?: existing?.mappingSource,
-                logoUrl = meta.bestLogoUrl ?: existing?.logoUrl,
-                description = meta.description ?: existing?.description,
+                logoUrl = sanitizeLogoUrl(meta.bestLogoUrl) ?: sanitizeLogoUrl(existing?.logoUrl),
+                description = (meta.description ?: existing?.description)?.take(300),
                 sourceCatalogId = meta.sourceCatalogId ?: existing?.sourceCatalogId,
                 sourceCatalogName = meta.sourceCatalogName ?: existing?.sourceCatalogName,
                 bouquetKey = firstBouquetByMetaKey[metaKey] ?: existing?.bouquetKey,
@@ -298,8 +298,8 @@ class AddonRepository(
                 overallConfidence = classified.overallConfidence.name,
                 confidenceScore = classified.overallScore,
                 classificationStatus = effectiveStatus,
-                evidence = classified.evidence,
-                uncertaintyReason = classified.uncertaintyReason,
+                evidence = classified.evidence.take(300),
+                uncertaintyReason = classified.uncertaintyReason?.take(300),
                 userConfirmed = existing?.userConfirmed ?: false,
                 userCountry = existing?.userCountry,
                 userLanguage = existing?.userLanguage,
@@ -346,19 +346,19 @@ class AddonRepository(
         onProgress("Saving bouquets & consolidating sources…")
         bouquetDao.deleteBouquetsForAddon(resolvedAddonId)
         if (bouquetEntities.isNotEmpty()) {
-            bouquetDao.upsertBouquets(bouquetEntities)
+            bouquetEntities.chunked(400).forEach { bouquetDao.upsertBouquets(it) }
         }
         if (entitiesToUpsert.isNotEmpty()) {
-            channelDao.upsertChannels(entitiesToUpsert)
+            entitiesToUpsert.chunked(400).forEach { channelDao.upsertChannels(it) }
         }
         if (missingEntities.isNotEmpty()) {
-            channelDao.upsertChannels(missingEntities)
+            missingEntities.chunked(400).forEach { channelDao.upsertChannels(it) }
         }
         if (sourceEntities.isNotEmpty()) {
-            channelSourceDao.upsertSources(sourceEntities)
+            sourceEntities.chunked(500).forEach { channelSourceDao.upsertSources(it) }
         }
         if (programmeEntities.isNotEmpty()) {
-            programmeDao.upsertProgrammes(programmeEntities)
+            programmeEntities.chunked(400).forEach { programmeDao.upsertProgrammes(it) }
         }
 
         // Automatically combine duplicate channel names across ALL sources into 1 channel!
@@ -370,10 +370,10 @@ class AddonRepository(
             name = manifest.name,
             customName = customName?.takeIf { it.isNotBlank() } ?: existingAddon?.customName,
             version = manifest.version,
-            description = manifest.description,
+            description = manifest.description.take(400),
             manifestUrl = report.manifestUrl,
             baseUrl = report.baseUrl,
-            logoUrl = manifest.logo,
+            logoUrl = sanitizeLogoUrl(manifest.logo),
             isHttps = report.isHttps,
             supportsMeta = report.supportsMeta,
             supportsStream = report.supportsStream,
@@ -410,7 +410,7 @@ class AddonRepository(
      * Prioritizes user-confirmed, favourited, higher-quality, and Indian entries as primary.
      */
     suspend fun consolidateAllChannelsInternal(): Int = withContext(Dispatchers.IO) {
-        val visible = channelDao.getVisibleChannels()
+        val visible = loadAllVisibleChannelsPaged()
         val grouped = visible
             .filter { it.normalizedName.length >= 2 }
             .groupBy { it.normalizedName }
@@ -458,6 +458,46 @@ class AddonRepository(
             channelDao.updateSourceCount(primary.channelKey, count)
         }
         mergedTotal
+    }
+
+    private fun sanitizeLogoUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        if (trimmed.length > 1024 || trimmed.startsWith("data:", ignoreCase = true)) return null
+        return trimmed
+    }
+
+    private suspend fun loadAllVisibleChannelsPaged(): List<ChannelEntity> {
+        val total = channelDao.countVisibleChannels()
+        if (total == 0) return emptyList()
+        val result = ArrayList<ChannelEntity>(total)
+        val pageSize = 200
+        var offset = 0
+        while (offset < total) {
+            val page = runCatching {
+                channelDao.getVisibleChannelsPage(pageSize, offset)
+            }.getOrDefault(emptyList())
+            if (page.isEmpty()) break
+            result.addAll(page)
+            offset += pageSize
+        }
+        return result
+    }
+
+    private suspend fun loadChannelsForAddonPaged(addonId: String): List<ChannelEntity> {
+        val result = mutableListOf<ChannelEntity>()
+        val pageSize = 200
+        var offset = 0
+        while (true) {
+            val page = runCatching {
+                channelDao.getChannelsForAddonPage(addonId, pageSize, offset)
+            }.getOrDefault(emptyList())
+            if (page.isEmpty()) break
+            result.addAll(page)
+            if (page.size < pageSize) break
+            offset += pageSize
+        }
+        return result
     }
 
     suspend fun refreshAddon(

@@ -188,16 +188,15 @@ class LiveTvViewModel(
         addonRepository.addons,
         addonRepository.bouquets,
         channelRepository.visibleChannels,
-        channelRepository.allChannelSources,
+        channelRepository.allBouquetLinks,
         extraBundleFlow
-    ) { addons, bouquets, channels, allSources, extra ->
+    ) { addons, bouquets, channels, bouquetLinks, extra ->
         val candidates = runCatching {
             DuplicateDetector.findCandidates(channels, extra.dismissed.toSet())
         }.getOrDefault(emptyList())
         val bouquetMap = mutableMapOf<String, MutableSet<String>>()
-        allSources.forEach { src ->
-            val bk = src.bouquetKey ?: return@forEach
-            bouquetMap.getOrPut(bk) { mutableSetOf() }.add(src.channelKey)
+        bouquetLinks.forEach { link ->
+            bouquetMap.getOrPut(link.bouquetKey) { mutableSetOf() }.add(link.channelKey)
         }
         LiveTvUiState(
             addons = addons,

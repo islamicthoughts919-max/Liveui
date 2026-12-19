@@ -96,6 +96,20 @@ abstract class LiveTvDatabase : RoomDatabase() {
                     db.execSQL("ALTER TABLE `channels` ADD COLUMN `sourceCount` INTEGER NOT NULL DEFAULT 1")
                 }
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_channels_normalizedName` ON `channels` (`normalizedName`)")
+                sanitizeOversizedBlobs(db)
+            }
+        }
+
+        internal fun sanitizeOversizedBlobs(db: SupportSQLiteDatabase) {
+            runCatching {
+                db.execSQL("UPDATE `channels` SET `logoUrl` = NULL WHERE `logoUrl` IS NOT NULL AND (length(`logoUrl`) > 1024 OR `logoUrl` LIKE 'data:%')")
+                db.execSQL("UPDATE `channels` SET `description` = substr(`description`, 1, 300) WHERE `description` IS NOT NULL AND length(`description`) > 300")
+                db.execSQL("UPDATE `channels` SET `evidence` = substr(`evidence`, 1, 300) WHERE length(`evidence`) > 300")
+                db.execSQL("UPDATE `channels` SET `uncertaintyReason` = substr(`uncertaintyReason`, 1, 300) WHERE `uncertaintyReason` IS NOT NULL AND length(`uncertaintyReason`) > 300")
+                db.execSQL("UPDATE `addons` SET `logoUrl` = NULL WHERE `logoUrl` IS NOT NULL AND (length(`logoUrl`) > 1024 OR `logoUrl` LIKE 'data:%')")
+                db.execSQL("UPDATE `addons` SET `description` = substr(`description`, 1, 400) WHERE length(`description`) > 400")
+                db.execSQL("UPDATE `programmes` SET `thumbnailUrl` = NULL WHERE `thumbnailUrl` IS NOT NULL AND (length(`thumbnailUrl`) > 1024 OR `thumbnailUrl` LIKE 'data:%')")
+                db.execSQL("UPDATE `programmes` SET `description` = substr(`description`, 1, 300) WHERE `description` IS NOT NULL AND length(`description`) > 300")
             }
         }
 
@@ -106,6 +120,12 @@ abstract class LiveTvDatabase : RoomDatabase() {
                 "live_tv.db"
             )
                 .addMigrations(MIGRATION_1_2)
+                .addCallback(object : Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        sanitizeOversizedBlobs(db)
+                    }
+                })
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                 .build()

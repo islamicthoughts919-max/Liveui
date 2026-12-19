@@ -240,4 +240,95 @@ class StartupCrashTest {
             assertTrue("Expected '$out' for '$input' to contain '$expectedContains'", out.contains(expectedContains))
         }
     }
+
+    @Test
+    fun largeLibrary_sanitizesOversizedBlobsAndLoadsAllPagesSafely() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dbName = "cursor_window_test.db"
+            context.deleteDatabase(dbName)
+
+            val db = Room.databaseBuilder(context, LiveTvDatabase::class.java, dbName)
+                .addMigrations(LiveTvDatabase.MIGRATION_1_2)
+                .addCallback(object : androidx.room.RoomDatabase.Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        LiveTvDatabase.sanitizeOversizedBlobs(db)
+                    }
+                })
+                .allowMainThreadQueries()
+                .build()
+
+            val hugeLogo = "data:image/png;base64," + "A".repeat(120_000)
+            val longDesc = "D".repeat(5_000)
+            val channels = (1..420).map { i ->
+                ChannelEntity(
+                    channelKey = "a1::tv::$i",
+                    addonId = "a1",
+                    originalId = "$i",
+                    contentType = "tv",
+                    name = "Channel %03d HD".format(i),
+                    logoUrl = if (i == 317) hugeLogo else "https://example.com/logo/$i.png",
+                    description = if (i == 317) longDesc else "Short description",
+                    evidence = if (i == 317) "E".repeat(1_000) else "exact",
+                    uncertaintyReason = if (i == 317) "U".repeat(1_000) else null,
+                    bouquetKey = "b1"
+                )
+            }
+            val sources = (1..420).map { i ->
+                ChannelSourceEntity(
+                    sourceKey = "src::$i",
+                    channelKey = "a1::tv::$i",
+                    addonId = "a1",
+                    addonName = "Test IPTV",
+                    bouquetKey = "b1",
+                    bouquetName = "India",
+                    originalId = "$i",
+                    contentType = "tv",
+                    rawName = "Channel %03d HD".format(i),
+                    qualityTag = "HD"
+                )
+            }
+            db.channelDao().upsertChannels(channels)
+            db.channelSourceDao().upsertSources(sources)
+            db.close()
+
+            // Reopen to trigger onOpen blob sanitization on the pre-existing oversized DB
+            val reopened = Room.databaseBuilder(context, LiveTvDatabase::class.java, dbName)
+                .addMigrations(LiveTvDatabase.MIGRATION_1_2)
+                .addCallback(object : androidx.room.RoomDatabase.Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        LiveTvDatabase.sanitizeOversizedBlobs(db)
+                    }
+                })
+                .allowMainThreadQueries()
+                .build()
+
+            val repo = com.example.data.repo.ChannelRepository(
+                apiClient = com.example.data.network.StremioApiClient(),
+                addonDao = reopened.addonDao(),
+                channelDao = reopened.channelDao(),
+                channelSourceDao = reopened.channelSourceDao(),
+                programmeDao = reopened.programmeDao(),
+                duplicateDao = reopened.duplicateDao()
+            )
+            val loadedChannels = repo.loadAllVisibleChannelsPaged()
+            val loadedLinks = repo.loadAllBouquetLinksPaged()
+            assertEquals(420, loadedChannels.size)
+            assertEquals(420, loadedLinks.size)
+
+            val row317 = loadedChannels.first { it.originalId == "317" }
+            assertEquals(null, row317.logoUrl)
+            assertEquals(300, row317.description?.length)
+            assertEquals(300, row317.evidence.length)
+            assertEquals(300, row317.uncertaintyReason?.length)
+
+            val normalRow = loadedChannels.first { it.originalId == "1" }
+            assertEquals("https://example.com/logo/1.png", normalRow.logoUrl)
+
+            reopened.close()
+            context.deleteDatabase(dbName)
+        }
+    }
 }
