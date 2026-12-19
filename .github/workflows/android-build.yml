@@ -130,6 +130,20 @@ jobs:
         run: |
           "$GRADLE_CMD" :app:testDebugUnitTest --stacktrace
 
+      - name: Print failed unit test details
+        if: failure()
+        shell: bash
+        run: |
+          if [ -d "app/build/test-results/testDebugUnitTest" ]; then
+            echo "=== Test Result XML Files ==="
+            for f in app/build/test-results/testDebugUnitTest/TEST-*.xml; do
+              if [ -f "$f" ] && grep -qE '<(failure|error)' "$f"; then
+                echo "--- $f ---"
+                cat "$f"
+              fi
+            done
+          fi
+
       - name: Upload unit test report
         if: always()
         uses: actions/upload-artifact@v4

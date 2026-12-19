@@ -19,6 +19,8 @@ import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.images.WebImage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -193,6 +195,14 @@ class CastManager(context: Context) {
     }
 
     private fun initializeSafely() {
+        val playServicesAvailable = runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(appContext) == ConnectionResult.SUCCESS
+        }.getOrDefault(false)
+        if (!playServicesAvailable) {
+            _state.update { it.copy(isCastFrameworkAvailable = false) }
+            return
+        }
+
         val ctxResult = runCatching { CastContext.getSharedInstance(appContext) }
         val castCtx = ctxResult.getOrNull()
         val routerResult = runCatching { MediaRouter.getInstance(appContext) }
